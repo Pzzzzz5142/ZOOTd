@@ -7,7 +7,7 @@ ZOOTd 是由 MAA 和 Waydroid 驱动、仅支持明日方舟国服官服的罗�
 - `scripts/run-daily.sh`：完整运行编排；`bin/zootd`：宿主操作入口。
 - `maa_planner/`：确定性规划、日志证明、缓存、审计和恢复控制。
 - `config/`：受管任务与策略；`systemd/`：用户级定时单元。
-- `var/`、`.local/`、`.venv/`：忽略的本地运行状态和依赖，不提交日志、账号状态或凭据。
+- `var/`、`.local/`、`.venv/`、`uv.lock`：忽略的本地运行状态和依赖，不提交日志、账号状态或凭据。
 
 ## 修改与验证
 
@@ -18,7 +18,7 @@ ZOOTd 是由 MAA 和 Waydroid 驱动、仅支持明日方舟国服官服的罗�
 代码或任务配置修改需运行相关测试；完整本地测试命令：
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest discover -s tests -v
+PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m unittest discover -s tests -v
 ```
 
 这些测试不启动游戏。纯文档修改检查相对链接、命令与代码是否一致即可；修改恢复 scope 时还需运行相关恢复/契约测试。真实设备验证按[开发指南](docs/development.md#测试策略)执行；不要把启动完整托管、消耗理智或调用真实模型当作普通文档验证。受管运行要求干净的 Git 工作树。

@@ -32,8 +32,8 @@
 离线复验：
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest tests.test_copilot_matcher -v
-PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest discover -s tests -v
+PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m unittest tests.test_copilot_matcher -v
+PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m unittest discover -s tests -v
 ```
 
 ## 目标

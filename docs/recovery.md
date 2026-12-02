@@ -78,8 +78,8 @@ jq . var/state/supervisor/latest-probe.json
 
 ### Codex SDK 定期更新
 
-`requirements.txt` 只声明 `openai-codex`，不设置版本上限或固定版本。`scripts/bootstrap.sh` 与 `scripts/update-codex-sdk.sh` 都通过项目 `.venv` 中的 pip 检查并升级到最新稳定版；SDK 自带的匹配 runtime 一起升级，不依赖全局 `codex` 命令。
+`pyproject.toml` 只声明 `openai-codex`（与 Copilot 视觉依赖），不为 SDK 设置版本上限或固定版本。`scripts/bootstrap.sh` 与 `scripts/update-codex-sdk.sh` 都通过 `uv sync --upgrade --no-python-downloads` 更新项目 `.venv` 中的最新稳定版；SDK 自带的匹配 runtime 一起升级，不依赖全局 `codex` 命令。因本机每日自动升级浮动依赖且受管运行要求干净工作树，本机生成的 `uv.lock` 纳入 `.gitignore`。
 
-`zootd-codex-update.timer` 每天 05:00（Asia/Shanghai，与香港同为 UTC+8）执行更新；关机错过不补跑。更新器取得 MAA 全局锁与 SDK 独占锁，任务或恢复代理忙时本次跳过，下次定时再试。三个 Codex adapter 执行期间持有 SDK 共享锁。更新后执行 `pip check`、SDK 导入和配套 runtime 版本检查，实际版本及错误写入 systemd journal；版本检查不等同于真实模型调用成功。
+`zootd-codex-update.timer` 每天 05:00（Asia/Shanghai，与香港同为 UTC+8）执行更新；关机错过不补跑。更新器取得 MAA 全局锁与 SDK 独占锁，任务或恢复代理忙时本次跳过，下次定时再试。三个 Codex adapter 执行期间持有 SDK 共享锁。更新后执行 `uv pip check`、SDK 导入和配套 runtime 版本检查，实际版本及错误写入 systemd journal；版本检查不等同于真实模型调用成功。
 
 手动更新：`./scripts/update-codex-sdk.sh`。安装并启用定时器：`./scripts/install-systemd.sh --enable`。查看记录：`journalctl --user -u zootd-codex-update.service`。
