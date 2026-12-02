@@ -18,7 +18,7 @@ from .battle_search import (SearchProblem, _can_hit_route, _footprint, assess_fo
                             blocker_healing_need, opening_spawn_eta, passive_dp_budget)
 from .battle_strategies import SearchBudget, get_strategy, run_search
 
-GENERATOR_VERSION = 8
+GENERATOR_VERSION = 9
 
 
 def deployment_order(problem, selected):
