@@ -149,10 +149,10 @@ def navigation_tasks(route: dict) -> dict:
             native.append('ChapterDifficultyNormal')
         tasks['ZootdEntry'] = {'algorithm': 'JustReturn', 'sub': native, 'next': find}
     elif route['kind'] == 'activity':
-        # Event hubs animate zone buttons into place after the terminal card
-        # click; wait for the entrance transition before zone OCR runs, and do
-        # not re-select the zone title while its map opens.
-        tasks['ZootdEntry'] = {**ocr(labels, ['ZootdStage', 'ZootdZone', 'ZootdActivityEnter']),
+        # Event hubs play entrance cutscenes and slide zone buttons into place;
+        # wait for the zone label to appear without clicking, settle 1.5s, then
+        # re-OCR and click the settled button once.
+        tasks['ZootdEntry'] = {**ocr(labels, ['ZootdStage', 'ZootdZoneSettle', 'ZootdActivityEnter']),
                                **title_ocr, 'postDelay': 2500}
         tasks['ZootdZone']['next'] = [name for name in tasks['ZootdZone']['next'] if name != 'ZootdZone']
         tasks['ZootdZone']['postDelay'] = 2500
@@ -164,7 +164,7 @@ def navigation_tasks(route: dict) -> dict:
             tasks['ZootdEntry'] = {'algorithm': 'JustReturn',
                                   'next': ['ZootdActivityTitle', 'ZootdActiveSideStoryCard']}
             tasks['ZootdActiveSideStoryCard'] = {
-                **ocr(['SIDESTORY'], ['ZootdStage', 'ZootdZone', 'ZootdActivityEnter'],
+                **ocr(['SIDESTORY'], ['ZootdStage', 'ZootdZoneSettle', 'ZootdActivityEnter'],
                       roi=[545, 155, 73, 23]),
                 'withoutDet': True, 'isAscii': True, 'maxTimes': 1, 'exceededNext': [],
                 'postDelay': 2500}
@@ -178,7 +178,13 @@ def navigation_tasks(route: dict) -> dict:
                 # Click only its observed center after exact title recognition.
                 tasks['ZootdZone']['action'] = 'ClickRect'
                 tasks['ZootdZone']['specificRect'] = [1168, 432, 5, 5]
-        tasks['ZootdActivityEnter'] = {**ocr(['进入活动', '前往活动', '进入作战'], find),
+        settle = {k: v for k, v in tasks['ZootdZone'].items()
+                  if k in ('algorithm', 'text', 'roi', 'fullMatch', 'ocrReplace', 'isAscii')}
+        tasks['ZootdZoneSettle'] = {**settle, 'action': 'DoNothing', 'postDelay': 1500,
+                                    'next': ['ZootdZone'], 'maxTimes': 1,
+                                    'exceededNext': ['ZootdZone']}
+        enter_next = ['ZootdZoneSettle' if n == 'ZootdZone' else n for n in find]
+        tasks['ZootdActivityEnter'] = {**ocr(['进入活动', '前往活动', '进入作战'], enter_next),
                                       'maxTimes': 2, 'exceededNext': []}
     elif route['kind'] == 'supplies':
         tasks['ZootdEntry'] = {'baseTask': 'ResourceStages',
