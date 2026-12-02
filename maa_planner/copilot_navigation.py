@@ -149,13 +149,18 @@ def navigation_tasks(route: dict) -> dict:
             native.append('ChapterDifficultyNormal')
         tasks['ZootdEntry'] = {'algorithm': 'JustReturn', 'sub': native, 'next': find}
     elif route['kind'] == 'activity':
-        tasks['ZootdEntry'] = {**ocr(labels, ['ZootdStage', 'ZootdZone', 'ZootdActivityEnter']), **title_ocr}
+        # Event hubs animate zone buttons into place after the terminal card
+        # click; wait for the entrance transition before zone OCR runs, and do
+        # not re-select the zone title while its map opens.
+        tasks['ZootdEntry'] = {**ocr(labels, ['ZootdStage', 'ZootdZone', 'ZootdActivityEnter']),
+                               **title_ocr, 'postDelay': 2500}
+        tasks['ZootdZone']['next'] = [name for name in tasks['ZootdZone']['next'] if name != 'ZootdZone']
+        tasks['ZootdZone']['postDelay'] = 2500
         if active_sidestory_card(route):
             # The artistic event title can be unreadable on this terminal card.
             # Its fixed English marker is only an entry hint; target-stage
             # confirmation remains mandatory after entering and navigating.
             tasks['ZootdActivityTitle'] = tasks['ZootdEntry']
-            tasks['ZootdActivityTitle']['postDelay'] = 2500
             tasks['ZootdEntry'] = {'algorithm': 'JustReturn',
                                   'next': ['ZootdActivityTitle', 'ZootdActiveSideStoryCard']}
             tasks['ZootdActiveSideStoryCard'] = {
@@ -163,10 +168,6 @@ def navigation_tasks(route: dict) -> dict:
                       roi=[545, 155, 73, 23]),
                 'withoutDet': True, 'isAscii': True, 'maxTimes': 1, 'exceededNext': [],
                 'postDelay': 2500}
-            # The zone title remains visible while its map opens. Do not
-            # reselect it and emit ExceededLimit after the one allowed click.
-            tasks['ZootdZone']['next'] = ['ZootdStage', 'ZootdMapReady']
-            tasks['ZootdZone']['postDelay'] = 2500
             if route.get('zone_id') == 'act52side_zone2':
                 # The observed EX label has decorative curly quotes which
                 # native OCR reads as ASCII quotes, sometimes dropping one.

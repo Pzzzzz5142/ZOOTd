@@ -364,6 +364,9 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(tasks['ZootdNavigationLocked']['action'], 'DoNothing')
         self.assertEqual(tasks['ZootdNavigationLocked']['next'], [])
         self.assertEqual(tasks['ZootdZone']['next'].count('ZootdNavigationLocked'), 1)
+        self.assertEqual(tasks['ZootdEntry']['postDelay'], 2500)
+        self.assertEqual(tasks['ZootdZone']['postDelay'], 2500)
+        self.assertNotIn('ZootdZone', tasks['ZootdZone']['next'])
 
     def test_encrypted_zero_cost_entrance_collects_conditions_without_stage_proof(self):
         route = self.catalog().route('NL-9')
