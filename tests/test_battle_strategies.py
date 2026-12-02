@@ -204,6 +204,49 @@ class StrategyTests(unittest.TestCase):
         metrics, _ = assess_formation(problem, formation((2, 0)))
         self.assertEqual(metrics['required_normal_fire_routes'], [0])
 
+    def test_backtracking_explores_distinct_operators_before_repeating_tiles(self):
+        # Two lanes: heavy-traffic lane 0 (5 weak enemies) and lane 1 (1 armored
+        # enemy). Guard wins lane 0 greedily across multiple tiles, leaving GuardB
+        # weak on lane 1; operator-diverse branching swaps GuardB onto lane 0 and
+        # Guard onto lane 1 within branch_width=2.
+        self.graph['map']['rows'] = 4
+        self.graph['options']['characterLimit'] = 4
+        self.graph['map']['tiles'].extend([
+            {'x': x, 'y': 3, 'buildable': 'MELEE' if x in (2, 3, 4) else 'NONE',
+             'tile_key': 'tile_road', 'passable_mask': 'ALL'} for x in range(6)])
+        self.graph['routes'].append({
+            'index': 1, 'motion_mode': 'WALK', 'start': [0, 3], 'end': [5, 3], 'checkpoints': []})
+        self.graph['enemies']['armor'] = copy.deepcopy(self.graph['enemies']['enemy'])
+        self.graph['enemies']['armor']['id'] = 'armor'
+        self.graph['spawns'][0]['count'] = 5
+        self.graph['spawns'].append({'enemy_id': 'armor', 'route_index': 1, 'count': 1,
+                                     'wave': 0, 'fragment': 0, 'pre_delay': 5.0, 'interval': 0.0, 'raw': {}})
+        guard_a = self.profiles[0]
+        guard_a['row']['matchups'] = [
+            {'enemy_id': 'enemy', 'duel': {'damage': 5000, 'kill_time': 4}, 'rotation': {'average_dps': 2000}},
+            {'enemy_id': 'armor', 'duel': {'damage': 5000, 'kill_time': 10}, 'rotation': {'average_dps': 1000}},
+        ]
+        guard_b = copy.deepcopy(guard_a)
+        guard_b['oper'] = dict(guard_a['oper'], name='GuardB')
+        guard_b['row']['matchups'] = [
+            {'enemy_id': 'enemy', 'duel': {'damage': 3000, 'kill_time': 6}, 'rotation': {'average_dps': 500}},
+            {'enemy_id': 'armor', 'duel': {'damage': 100, 'kill_time': 100}, 'rotation': {'average_dps': 10}},
+        ]
+        self.profiles.append(guard_b)
+        self.profiles[1]['row']['matchups'].append({'enemy_id': 'armor', 'duel': {'damage': 500, 'kill_time': 50},
+                                                    'rotation': {'average_dps': 50}})
+        self.profiles[2]['normal_offsets'] = [[x, y] for x in range(-6, 7) for y in range(-4, 5)]
+        self.profiles[2]['skill_offsets'] = self.profiles[2]['normal_offsets']
+        problem = self.prepare()
+        greedy_res = run_search(problem, 'greedy', SearchBudget(max_candidates=1, branch_width=2))
+        bt_res = run_search(problem, 'backtracking', SearchBudget(max_candidates=6, branch_width=2))
+        greedy_m, _ = assess_formation(problem, greedy_res.formation)
+        bt_m, _ = assess_formation(problem, bt_res.formation)
+        self.assertGreater(bt_m['minimum_route_damage_score'], greedy_m['minimum_route_damage_score'])
+        blockers = {p.point[1]: problem.profiles[p.profile_index]['oper']['name']
+                    for p in bt_res.formation.placements if p.role == 'blocker'}
+        self.assertEqual(blockers, {1: 'GuardB', 3: 'Guard'})
+
     def test_comparison_deduplicates_identical_outputs_without_deleting_evidence(self):
         result = self.compare(max_candidates=1)
         rows = result['comparison']['results']
