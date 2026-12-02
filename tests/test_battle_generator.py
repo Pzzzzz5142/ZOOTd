@@ -190,6 +190,19 @@ class GeneratorTests(unittest.TestCase):
         p.spawns[-1].update(fragment=0, pre_delay=5)
         self.assertEqual(deployment_order(p, selected)[0]['role'], 'blocker')
 
+    def test_blocker_precedes_cheaper_dps_when_tied_on_first_blockable_pressure(self):
+        self.profiles[0]['cost'] = 24
+        self.profiles[1]['cost'] = 21
+        selected = [{'profile': self.profiles[0], 'point': (3, 1), 'facing': 'Right', 'role': 'blocker'},
+                    {'profile': self.profiles[1], 'point': (3, 0), 'facing': 'Down', 'role': 'damage'},
+                    {'profile': self.profiles[2], 'point': (2, 0), 'facing': 'Down', 'role': 'healer'}]
+        p = SimpleNamespace(paths=terminal_paths(self.graph, self.graph['spawns']),
+                            mechanics={'enemy': {'block_cost': 1}},
+                            spawns=[{'enemy_id': 'enemy', 'route_index': 0,
+                                     'wave': 0, 'fragment': 0, 'pre_delay': 3.0}])
+        order = deployment_order(p, selected)
+        self.assertEqual([x['role'] for x in order], ['blocker', 'damage', 'healer'])
+
     def test_fly_route_requires_anti_air_normal_fire_and_rejects_ground_only_dps(self):
         self.graph['enemies']['flyer'] = {
             'id': 'flyer', 'name': 'Flyer', 'motion': 'FLY',

@@ -42,7 +42,8 @@ def deployment_order(problem, selected):
                     _footprint(p, cell, facing) & set(path['terminal'][-4:]))
             if covers:
                 times.append(tuple(s.get(k, math.inf) for k in ('wave', 'fragment', 'pre_delay')))
-        return (min(times, default=(math.inf,) * 3), p['cost'], p['oper']['name'])
+        return (min(times, default=(math.inf,) * 3), 0 if item['role'] == 'blocker' else 1,
+                p['cost'], p['oper']['name'])
 
     dp = [x for x in selected if x['role'] == 'dp']
     healers = sorted((x for x in selected if x['role'] == 'healer'),
