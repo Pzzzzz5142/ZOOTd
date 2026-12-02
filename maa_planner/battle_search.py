@@ -27,6 +27,7 @@ class SearchProblem:
     initial_cost: float | None = None
     cost_increase_time: float | None = None
     route_waits: dict = field(default_factory=dict)
+    fragment_starts: dict = field(default_factory=dict)
 
 
 def opening_spawn_eta(problem, spawn):

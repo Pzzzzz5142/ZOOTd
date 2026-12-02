@@ -21,13 +21,45 @@ from .battle_strategies import SearchBudget, get_strategy, run_search
 GENERATOR_VERSION = 9
 
 
+def _fragment_starts(graph):
+    """Wave-local fragment start offsets from static spawn preDelays; never sums across waves."""
+    starts = {}
+    for wi, wave in enumerate(graph.get('waves') or []):
+        t = 0.0
+        for fi, frag in enumerate(wave.get('fragments') or []):
+            t += float(frag.get('preDelay') or 0.0)
+            starts[(wi, fi)] = t
+            span = 0.0
+            for action in frag.get('actions') or []:
+                if action.get('actionType') in (0, 'SPAWN'):
+                    count = max(1, int(action.get('count') or 1))
+                    delay = float(action.get('preDelay') or 0.0)
+                    interval = float(action.get('interval') or 0.0)
+                    span = max(span, delay + (count - 1) * interval)
+            t += span
+    return starts
+
+
 def deployment_order(problem, selected):
     """Prioritize the first observed pressure on each unit's defended routes.
 
-    Wave/fragment/action delays are ordered locally, never added into a global
-    clock. Initially inactive reviving objects do not invent immediate pressure.
-    This is an ordering heuristic, not a DP/arrival-time feasibility proof.
+    Within a single wave, static fragment preDelays and route WAIT_FOR_SECONDS
+    checkpoints order active streams ahead of parked waiting enemies; distinct
+    waves are never summed into a global clock. Initially inactive reviving
+    objects do not invent immediate pressure. This is an ordering heuristic,
+    not a DP/arrival-time feasibility proof.
     """
+    fstarts = getattr(problem, 'fragment_starts', None) or {}
+    waits = getattr(problem, 'route_waits', None) or {}
+
+    def spawn_time(spawn):
+        w, f = spawn.get('wave', math.inf), spawn.get('fragment', math.inf)
+        delay = spawn.get('pre_delay', math.inf)
+        wait = waits.get(spawn['route_index'], 0.0)
+        if (w, f) in fstarts and math.isfinite(delay):
+            return (w, fstarts[(w, f)] + delay + wait)
+        return (w, f, delay + wait if math.isfinite(delay) else math.inf)
+
     def unit_times(item, *, unblockable_only=False):
         p, cell, facing = item['profile'], item['point'], item['facing']
         times = []
@@ -43,24 +75,21 @@ def deployment_order(problem, selected):
                 covers = _can_hit_route(p, path, normal_only=True) and bool(
                     _footprint(p, cell, facing) & set(path['terminal'][-4:]))
             if covers:
-                times.append(tuple(s.get(k, math.inf) for k in ('wave', 'fragment', 'pre_delay')))
-        return min(times, default=(math.inf,) * 3)
+                times.append(spawn_time(s))
+        return min(times, default=(math.inf, math.inf) if fstarts else (math.inf,) * 3)
 
     dp = [x for x in selected if x['role'] == 'dp']
     healers = sorted((x for x in selected if x['role'] == 'healer'),
                      key=lambda x: (x['profile']['cost'], x['profile']['oper']['name']))
-    blockers = [x for x in selected if x['role'] == 'blocker']
-    earliest_block = min((unit_times(x) for x in blockers), default=(math.inf,) * 3)
 
     def combat_key(item):
         t_first = unit_times(item)
-        if item['role'] == 'damage' and unit_times(item, unblockable_only=True) < earliest_block:
-            tier = 0
-        elif item['role'] == 'blocker':
-            tier = 1
-        else:
-            tier = 2
-        return (tier, t_first, item['profile']['cost'], item['profile']['oper']['name'])
+        if item['role'] == 'blocker':
+            return (0, t_first, 0, item['profile']['cost'], item['profile']['oper']['name'])
+        t_unblock = unit_times(item, unblockable_only=True)
+        if t_unblock[0] < math.inf:
+            return (0, t_unblock, 1, item['profile']['cost'], item['profile']['oper']['name'])
+        return (1, t_first, 2, item['profile']['cost'], item['profile']['oper']['name'])
 
     combat = sorted((x for x in selected if x['role'] in ('blocker', 'damage')), key=combat_key)
     urgent = []
@@ -277,7 +306,7 @@ def prepare_problem(graph, box, catalog, chars, skills, ranges, *, research,
         move_multiplier=graph['options'].get('moveMultiplier'),
         initial_cost=graph['options'].get('initialCost'),
         cost_increase_time=graph['options'].get('costIncreaseTime'),
-        route_waits=route_waits)
+        route_waits=route_waits, fragment_starts=_fragment_starts(graph))
     return problem, excluded
 
 

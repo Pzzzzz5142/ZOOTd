@@ -239,6 +239,42 @@ class GeneratorTests(unittest.TestCase):
         order = deployment_order(p, selected)
         self.assertEqual([x['role'] for x in order[:2]], ['blocker', 'blocker'])
 
+    def test_active_stream_and_unblockable_flyer_precede_long_waiting_lane(self):
+        parked_blocker = profile('ParkedGuard', 'blocker', [[0, 0]])
+        parked_blocker['cost'] = 10
+        parked_dps = profile('ParkedCaster', 'damage', [[0, 0], [0, -1]])
+        parked_dps['cost'] = 20
+        parked_dps['row']['behavior'].update(air_target_normal=True, air_target_skill=True)
+        aa_dps = profile('AntiAir', 'damage', [[0, 0], [0, -1]])
+        aa_dps['cost'] = 21
+        aa_dps['row']['behavior'].update(air_target_normal=True, air_target_skill=True)
+        selected = [
+            {'profile': parked_blocker, 'point': (5, 1), 'facing': 'Right', 'role': 'blocker'},
+            {'profile': self.profiles[0], 'point': (1, 4), 'facing': 'Down', 'role': 'blocker'},
+            {'profile': parked_dps, 'point': (5, 2), 'facing': 'Right', 'role': 'damage'},
+            {'profile': aa_dps, 'point': (1, 4), 'facing': 'Right', 'role': 'damage'},
+            {'profile': self.profiles[2], 'point': (2, 2), 'facing': 'Right', 'role': 'healer'},
+        ]
+        paths = {
+            0: {'terminal': [(4, 1), (5, 1), (6, 1)], 'motion': 'WALK'},
+            1: {'terminal': [(1, 6), (1, 5), (1, 4)], 'motion': 'WALK'},
+            2: {'terminal': [(3, 3), (2, 3), (1, 3)], 'motion': 'FLY'},
+        }
+        p = SimpleNamespace(
+            paths=paths,
+            mechanics={'turret': {'block_cost': 1}, 'dog': {'block_cost': 1}, 'flyer': {'block_cost': 0}},
+            route_waits={0: 100.0, 1: 0.0, 2: 0.0},
+            fragment_starts={(0, 0): 0.0, (0, 1): 6.0, (0, 2): 16.0},
+            spawns=[
+                {'enemy_id': 'turret', 'route_index': 0, 'wave': 0, 'fragment': 0, 'pre_delay': 0.0},
+                {'enemy_id': 'dog', 'route_index': 1, 'wave': 0, 'fragment': 1, 'pre_delay': 2.0},
+                {'enemy_id': 'flyer', 'route_index': 2, 'wave': 0, 'fragment': 2, 'pre_delay': 2.0},
+            ],
+        )
+        order = deployment_order(p, selected)
+        self.assertEqual([x['profile']['oper']['name'] for x in order],
+                         ['Guard', 'AntiAir', 'Medic', 'ParkedGuard', 'ParkedCaster'])
+
     def test_fly_route_requires_anti_air_normal_fire_and_rejects_ground_only_dps(self):
         self.graph['enemies']['flyer'] = {
             'id': 'flyer', 'name': 'Flyer', 'motion': 'FLY',
