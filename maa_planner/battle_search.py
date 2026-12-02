@@ -24,6 +24,35 @@ class SearchProblem:
     horizon: float
     enemy_attributes: dict = field(default_factory=dict)
     move_multiplier: float | None = None
+    initial_cost: float | None = None
+    cost_increase_time: float | None = None
+    route_waits: dict = field(default_factory=dict)
+
+
+def opening_spawn_eta(problem, spawn):
+    """Conservative wave-0 fragment-0 arrival lower bound; never sums across fragments."""
+    if spawn.get('wave') != 0 or spawn.get('fragment') != 0:
+        return None
+    if problem.move_multiplier is None or problem.move_multiplier <= 0:
+        return None
+    attrs = problem.enemy_attributes.get(spawn['enemy_id'], {})
+    speed = attrs.get('moveSpeed')
+    if type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0:
+        return None
+    path = problem.paths.get(spawn['route_index'])
+    if not path or not path.get('terminal'):
+        return None
+    dist = max(0, len(path['terminal']) - 1)
+    wait = problem.route_waits.get(spawn['route_index'], 0.0)
+    return spawn.get('pre_delay', 0.0) + wait + dist / (speed * problem.move_multiplier)
+
+
+def passive_dp_budget(problem, eta, *, margin=2.0):
+    """Passive DP available by eta minus deployment margin, ignoring DP skills."""
+    if eta is None or problem.initial_cost is None:
+        return None
+    step = problem.cost_increase_time if problem.cost_increase_time and problem.cost_increase_time > 0 else 1.0
+    return problem.initial_cost + max(0.0, eta - margin) / step
 
 
 @dataclass(frozen=True)
@@ -299,9 +328,27 @@ def terminal_formation(problem, decisions):
                 and p['row']['block_count_skill'] >= 2
                 and p['row']['behavior'].get('ground_block', True)
                 and p['row']['behavior']['mode'] != 'cost']
+    dp_pool = [p for p in profiles if p['row']['behavior']['mode'] == 'cost']
+    min_dp_cost = min((p['cost'] for p in dp_pool), default=0)
     weights = {r: sum(s['count'] for s in spawns if s['route_index'] == r) for r in paths}
     _require(type(capacity) is int and capacity >= 3, 'Generator needs at least three deployment slots')
     while needed:
+        def block_affordability(p, cell, direction):
+            intercepted = {r for r in needed if cell in paths[r]['terminal'][-3:]}
+            if not intercepted:
+                return 0
+            etas = [eta for s in spawns if s['route_index'] in intercepted
+                    and mechanics[s['enemy_id']].get('block_cost', 1) > 0
+                    and not (mechanics[s['enemy_id']].get('initial_hp_ratio') is not None
+                             and mechanics[s['enemy_id']].get('revive_ratio') == 0)
+                    for eta in (opening_spawn_eta(problem, s),) if eta is not None]
+            if not etas or problem.initial_cost is None:
+                return 2
+            budget = passive_dp_budget(problem, min(etas))
+            if p['cost'] + min_dp_cost <= budget:
+                return 2
+            return 1 if p['cost'] <= budget else 0
+
         def block_score(p, cell, direction):
             intercepted = {r for r in needed if cell in paths[r]['terminal'][-3:]}
             if not intercepted:
@@ -313,7 +360,7 @@ def terminal_formation(problem, decisions):
             damage = sum(damage_rate(p, s['enemy_id']) * min(3, len(cover & paths[s['route_index']]['cells']))
                          for s in spawns if s['route_index'] in intercepted)
             return sum(weights[r] for r in intercepted) * (10 + survival) + damage / 500 - p['cost'] / 10
-        profile, cell, direction = best(blockers, block_score)
+        profile, cell, direction = best(blockers, block_score, priority=block_affordability)
         choose(profile, cell, direction, 'blocker')
         needed -= {r for r in needed if cell in paths[r]['terminal'][-3:]}
         _require(len(selected) <= capacity - 2, 'Too many independent approaches for the supported formation')
@@ -332,7 +379,6 @@ def terminal_formation(problem, decisions):
     damage_pool = ranged + melee_damage
     fire_routes = required_normal_fire_routes(problem, [
         (x['profile'], x['point']) for x in selected if x['role'] == 'blocker'])
-    dp_pool = [p for p in profiles if p['row']['behavior']['mode'] == 'cost']
     # The opening DP unit can retire after paying for the main formation. Its
     # deployment slot must not permanently displace a required damage unit.
     remaining = capacity - len(selected)
