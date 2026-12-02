@@ -8,6 +8,7 @@ a fresh three-star result.
 from __future__ import annotations
 
 import copy
+import math
 from collections import deque
 
 from .copilot_matcher import LIMITS, match_member
@@ -96,6 +97,28 @@ def _shortest(start, end, tiles):
     raise BattleSolverError('No four-neighbour path between route checkpoints.')
 
 
+def _fly_line(start, end, tiles):
+    """Straight-line grid cells for a FLY segment; ignores ground obstacles."""
+    _require(start in tiles and end in tiles, 'Flying route endpoint outside map.')
+    x0, y0 = start
+    x1, y1 = end
+    steps = max(abs(x1 - x0), abs(y1 - y0))
+    if steps == 0:
+        return [start]
+    samples = steps * 2
+    result = [start]
+    for i in range(1, samples + 1):
+        t = i / samples
+        cell = (math.floor(x0 + (x1 - x0) * t + 0.5),
+                math.floor(y0 + (y1 - y0) * t + 0.5))
+        _require(cell in tiles, 'Flying route crosses missing tile.')
+        if cell != result[-1]:
+            result.append(cell)
+    if result[-1] != end:
+        result.append(end)
+    return result
+
+
 def _route_paths(graph, tiles):
     paths, unsupported, indices = {}, [], set()
     routes = graph.get('routes')
@@ -105,7 +128,8 @@ def _route_paths(graph, tiles):
         _require(_integer(index) and index not in indices, 'Invalid or duplicate route index.')
         indices.add(index)
         try:
-            _require(route.get('motion_mode') == 'WALK', 'Only WALK paths are expanded.')
+            motion = route.get('motion_mode')
+            _require(motion in ('WALK', 'FLY'), 'Only WALK and FLY paths are expanded.')
             points = [_point(route.get('start'), tiles)]
             checkpoints = route.get('checkpoints', [])
             _require(isinstance(checkpoints, list), 'Invalid route checkpoints.')
@@ -118,8 +142,9 @@ def _route_paths(graph, tiles):
                     _require(kind == 'WAIT_FOR_SECONDS', 'Unsupported route checkpoint: ' + str(kind))
             points.append(_point(route.get('end'), tiles))
             path = [points[0]]
+            expand = _fly_line if motion == 'FLY' else _shortest
             for start, end in zip(points, points[1:]):
-                path.extend(_shortest(start, end, tiles)[1:])
+                path.extend(expand(start, end, tiles)[1:])
             paths[index] = path
         except BattleSolverError as error:
             unsupported.append({'route_index': index, 'reason': str(error)})

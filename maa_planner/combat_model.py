@@ -11,11 +11,47 @@ import copy
 import heapq
 import math
 
-from .battle_solver import BattleSolverError, _require, _map, _shortest, _rotate
+from .battle_solver import BattleSolverError, _require, _map, _shortest, _fly_line, _rotate
 from .util import canonical_json, sha256_bytes
 from .combat_effects import TargetEffects
 
-MODEL_VERSION = 9
+MODEL_VERSION = 10
+
+
+def active_environment(graph):
+    """Return the reviewed active environment rune, or fail closed on an unknown one."""
+    difficulty = graph.get('stage', {}).get('difficulty', 'NORMAL')
+    active = []
+    for rune in graph.get('mechanics', {}).get('runes') or []:
+        if rune.get('key') != 'env_system_new':
+            continue
+        mask = rune.get('difficultyMask')
+        if mask is not None and mask not in (difficulty, 'ALL'):
+            continue
+        active.append(rune)
+    if not active:
+        return None
+    _require(len(active) == 1, 'Multiple active environment runes are unsupported')
+    rows = active[0].get('blackboard') or []
+    keys = [r.get('valueStr') for r in rows if isinstance(r, dict) and r.get('key') == 'key']
+    _require(len(keys) == 1 and isinstance(keys[0], str), 'Unmodeled active environment')
+    env_id = keys[0]
+    if env_id == 'env_044_act52side':
+        _require(rows in ([{'key': 'key', 'value': 0.0, 'valueStr': 'env_044_act52side'}],
+                          [{'key': 'key', 'valueStr': 'env_044_act52side'}]),
+                 'Unmodeled active environment')
+        return {'id': env_id, 'sp_recovery_add': 0.0}
+    if env_id == 'env_056_act56side_dreamkeeper_manager_iter2':
+        allowed = {'key', 'disable_sp_burst', 'sp_depletion_per_sec'}
+        _require(all(isinstance(r, dict) and r.get('key') in allowed for r in rows),
+                 'Unmodeled active environment parameter')
+        bb = blackboard(rows)
+        depletion = bb.get('sp_depletion_per_sec', 0.0)
+        _require(depletion <= 0.0, 'Unsupported positive SP depletion')
+        if 'disable_sp_burst' in bb:
+            _require(bb['disable_sp_burst'] in (0.0, 1.0), 'Unsupported disable_sp_burst flag')
+        return {'id': env_id, 'sp_recovery_add': depletion}
+    raise BattleSolverError('Unmodeled active environment')
 
 
 def number(value, label, minimum=0):
@@ -179,7 +215,7 @@ def skill_behavior(skill_id, level, char):
               'targets': 1, 'interval_add': 0, 'speed_add': 0, 'block_add': 0,
               'mode': 'duration', 'self_heal_ratio': 0, 'defense_up': 0,
               'flat_penetration': 0, 'normal_attack': True, 'passive': False,
-              'ground_block': True,
+              'ground_block': True, 'air_target_normal': False, 'air_target_skill': False,
               'unknown': [], 'sp': copy.deepcopy(level['spData']), 'duration': level['duration'],
               'automatic': level.get('skillType') == 'AUTO'}
     if skill_id == 'skchr_f12yin_2':
@@ -190,17 +226,21 @@ def skill_behavior(skill_id, level, char):
         result.update(mode='permanent', attack_up=b['atk'], defense_up=b['def'], targets=3)
     elif skill_id == 'skchr_angel_3':
         result.update(attack_scale=b['attack@atk_scale'], hits=int(b['attack@times']),
-                      interval_add=b['base_attack_time'])
+                      interval_add=b['base_attack_time'],
+                      air_target_normal=True, air_target_skill=True)
     elif skill_id == 'skchr_amgoat_2':
         result.update(mode='next_attack', attack_scale=b['atk_scale'] + b['atk_scale_2'],
                       packets_skill=[b['atk_scale'], b['atk_scale_2']],
-                      resistance_debuff=b['magic_resistance'], debuff_duration=b['duration'])
+                      resistance_debuff=b['magic_resistance'], debuff_duration=b['duration'],
+                      air_target_normal=True, air_target_skill=True)
         result['unknown'].append('splash:secondary_targets_not_simulated')
     elif skill_id == 'skchr_amgoat_3':
         result.update(attack_up=b['atk'], interval_add=b['base_attack_time'],
-                      targets=int(b['attack@max_target']))
+                      targets=int(b['attack@max_target']),
+                      air_target_normal=True, air_target_skill=True)
     elif skill_id in ('skchr_logos_1', 'skchr_logos_3'):
-        result.update(attack_up=b['atk'], targets=int(b.get('attack@max_target', 1)))
+        result.update(attack_up=b['atk'], targets=int(b.get('attack@max_target', 1)),
+                      air_target_normal=True, air_target_skill=True)
         if skill_id == 'skchr_logos_1':
             result.update(mode='permanent')
             result['unknown'].append('logos:execution_aura_not_simulated')
@@ -253,7 +293,7 @@ def skill_behavior(skill_id, level, char):
             result['unknown'].append('haruka:bubble_targeting_periodic_arts_and_shield_resistance_not_simulated')
     elif skill_id in ('skchr_sbell2_1', 'skchr_sbell2_2', 'skchr_sbell2_3'):
         # Trait: no normal attack; active skills deal area arts damage.
-        result.update(normal_attack=False)
+        result.update(normal_attack=False, air_target_skill=True)
         if skill_id == 'skchr_sbell2_1':
             result.update(mode='next_attack', attack_scale=b['atk_scale'],
                           control_events=[{'trigger': 'hit', 'kind': 'cold', 'duration': b['cold']}])
@@ -270,12 +310,12 @@ def skill_behavior(skill_id, level, char):
     elif skill_id == 'skchr_aglna2_1':
         # Passive but time-limited: active from deployment for the skill duration.
         result.update(mode='duration', passive=True, automatic=True, ground_block=False,
-                      attack_up=b['atk'], targets=int(b['attack@max_target']))
+                      air_target_skill=True, attack_up=b['atk'], targets=int(b['attack@max_target']))
         result['unknown'].append('aglna2:talent_extra_arts_damage_and_liftoff_not_simulated')
         result['unknown'].append('aglna2:post_duration_landing_state_not_simulated')
     elif skill_id == 'skchr_aglna2_2':
         result.update(damage_type='arts', damage_type_normal='physical', ground_block=False,
-                      attack_up=b['atk'], interval_add=b['base_attack_time'],
+                      air_target_skill=True, attack_up=b['atk'], interval_add=b['base_attack_time'],
                       targets=int(b['attack@max_target']), control_events=[
                           {'trigger': 'skill', 'kind': 'levitate', 'duration': b['buff_duration_levitate'],
                            'condition': 'target_in_glide_sweep'}])
@@ -283,7 +323,7 @@ def skill_behavior(skill_id, level, char):
     elif skill_id == 'skchr_aglna2_3':
         result.update(mode='ammo', attack_up=b['atk'], attack_scale=b['attack@atk_scale'],
                       targets=int(b['attack@max_walk_target']), ground_block=False,
-                      ammo=int(b['attack@trigger_time']))
+                      air_target_skill=True, ammo=int(b['attack@trigger_time']))
         result['control_events'] = [{'trigger': 'skill', 'kind': 'slow', 'duration': 'skill',
                                     'ratio': 1 + b['move_speed'], 'condition': 'flying_target_in_range'}]
         result['unknown'].append(
@@ -329,11 +369,15 @@ SKILL_MODEL_NOTES = {
 def enemy_behavior(enemy, graph):
     b = blackboard(enemy.get('talent_blackboard'))
     result = {'kind': 'ordinary', 'unknown': [], 'revive_ratio': 0}
+    if enemy.get('motion', enemy.get('data', {}).get('motion')) == 'FLY':
+        result['block_cost'] = 0
     # Bind an event adapter to data-owned environment and enemy identity.
-    envs = [r for r in graph.get('mechanics', {}).get('runes') or []
-            if r.get('key') == 'env_system_new' and any(
-                x.get('valueStr') == 'env_044_act52side' for x in r.get('blackboard', []))]
-    if envs and enemy['id'] in ('enemy_10220_kljbp', 'enemy_10220_kljbp_2'):
+    try:
+        env = active_environment(graph)
+    except BattleSolverError:
+        env = None
+    env_id = env['id'] if env else None
+    if env_id == 'env_044_act52side' and enemy['id'] in ('enemy_10220_kljbp', 'enemy_10220_kljbp_2'):
         result.update(kind='basin', initial_stacks=int(b['fireseedAbility.init_stack_cnt']),
             max_stacks=int(b['fireseedAbility.max_stack_cnt']),
             hits_per_stack=int(b['kljbp_t.atk_cnt']), reduction_per_stack=b['fireseedAbility.damage_resistance'],
@@ -342,19 +386,19 @@ def enemy_behavior(enemy, graph):
                  and 0 <= result['max_stacks'] * result['reduction_per_stack'] <= 1,
                  'Unsupported basin mechanic parameters')
         result['unknown'].append('ambient_matrix_absorption_and_energy_field_not_simulated')
-    elif envs and enemy['id'] == 'enemy_10212_klhz':
+    elif env_id == 'env_044_act52side' and enemy['id'] == 'enemy_10212_klhz':
         result.update(kind='matrix')
         result['unknown'].append('absorption_into_friendly_units_and_SP_gain_not_simulated')
-    elif envs and enemy['id'] == 'enemy_10218_klxl_2':
+    elif env_id == 'env_044_act52side' and enemy['id'] == 'enemy_10218_klxl_2':
         result['unknown'].append('censer:matrix_consumption_channel_damage_and_field_sharing_not_simulated')
-    elif envs and enemy['id'] == 'enemy_10217_klljs_2':
+    elif env_id == 'env_044_act52side' and enemy['id'] == 'enemy_10217_klljs_2':
         result['unknown'].append('apprentice:periodic_matrix_summons_not_simulated')
-    elif envs and enemy['id'] == 'enemy_10219_klhjdd_2':
+    elif env_id == 'env_044_act52side' and enemy['id'] == 'enemy_10219_klhjdd_2':
         result.update(kind='stored_matrix', initial_stacks=int(b['fireseedAbility.init_stack_cnt']),
                       max_stacks=int(b['fireseedAbility.max_stack_cnt']),
                       reduction_per_stack=b['fireseedAbility.damage_resistance'])
         result['unknown'].append('armor:external_matrix_absorption_overload_splash_and_attack_speed_not_simulated')
-    elif envs and enemy['id'] in ('enemy_1594_presaint', 'enemy_1594_presaint_now'):
+    elif env_id == 'env_044_act52side' and enemy['id'] in ('enemy_1594_presaint', 'enemy_1594_presaint_now'):
         result.update(kind='two_phase_matrix',
             initial_stacks=int(b['fireseedAbility.init_stack_cnt']),
             reduction_per_stack=b['fireseedAbility.damage_resistance'],
@@ -368,7 +412,7 @@ def enemy_behavior(enemy, graph):
                  and 0 <= result['revive_stacks'] * result['reduction_per_stack'] < 1,
                  'Unsupported boss matrix reduction')
         result['unknown'].append('presaint:external_matrix_absorption_overload_burn_aoe_stun_and_enemy_attacks_not_simulated')
-    elif envs and enemy['id'] in (
+    elif env_id == 'env_044_act52side' and enemy['id'] in (
             'enemy_10213_klbm', 'enemy_10213_klbm_2', 'enemy_10213_klbm_2_2',
             'enemy_10214_klgn', 'enemy_10214_klgn_2',
             'enemy_10215_klhjd', 'enemy_10215_klhjd_2', 'enemy_10215_klhjd_2_a',
@@ -385,6 +429,38 @@ def enemy_behavior(enemy, graph):
         if enemy['id'] in ('enemy_10216_kltwhp', 'enemy_10216_kltwhp_2', 'enemy_10216_kltwhp_2_2'):
             result['unknown'].append('vase:channel_stun_and_beam_suppression_not_simulated')
         result['unknown'].append('matrix_release_and_energy_field_interaction_not_simulated')
+    elif env_id == 'env_056_act56side_dreamkeeper_manager_iter2' and enemy['id'] == 'enemy_10244_dctdog':
+        result['unknown'].append('dctdog:death_sp_gain_not_simulated')
+    elif env_id == 'env_056_act56side_dreamkeeper_manager_iter2' and enemy['id'] == 'enemy_10243_dctppr':
+        result['block_cost'] = 0
+        result['unknown'].append('dctppr:deathrattle_damage_and_doze_not_simulated')
+    elif env_id == 'env_056_act56side_dreamkeeper_manager_iter2' and enemy['id'] == 'enemy_10245_dcttur':
+        result['unknown'].append('dcttur:dropped_shell_taunt_def_drop_and_speed_gain_not_simulated')
+    elif env_id == 'env_056_act56side_dreamkeeper_manager_iter2' and enemy['id'] == 'enemy_10247_dctles':
+        dr = b['Passive.damage_resistance']
+        _require(0 <= dr < 1, 'Unsupported dctles damage resistance')
+        result.update(kind='directional_shield', damage_resistance=dr,
+                      max_stacks=int(b['Passive.stack_cap']),
+                      attack_per_stack=b['Passive.atk_per_stack'])
+        result['unknown'].append('dctles:directional_damage_reduction_stacking_atk_and_speed_not_simulated')
+    elif env_id == 'env_056_act56side_dreamkeeper_manager_iter2' and enemy['id'] == 'enemy_10248_dctapm':
+        result['unknown'].append('dctapm:arrow_rain_aoe_and_doze_not_simulated')
+    elif env_id == 'env_056_act56side_dreamkeeper_manager_iter2' and enemy['id'] == 'enemy_10249_dctthf':
+        result['unknown'].append('dctthf:sp_steal_sleep_and_flee_not_simulated')
+    elif env_id == 'env_056_act56side_dreamkeeper_manager_iter2' and enemy['id'] == 'enemy_10250_dctmst':
+        result['block_cost'] = 0
+        result['unknown'].append('dctmst:periodic_enemy_sleep_and_heal_aura_not_simulated')
+    elif env_id == 'env_056_act56side_dreamkeeper_manager_iter2' and enemy['id'] == 'enemy_10251_dctpmg':
+        summon = next((s for s in enemy.get('skills') or [] if s.get('prefabKey') == 'SummonBegin'), None)
+        _require(summon is not None, 'Missing dctpmg SummonBegin skill')
+        dr = blackboard(summon.get('blackboard'))['damage_resistance']
+        _require(0 <= dr < 1, 'Unsupported dctpmg channel damage resistance')
+        result.update(kind='channeling_summoner', damage_resistance=dr)
+        result['unknown'].append('dctpmg:periodic_summon_and_channel_resistance_not_simulated')
+    elif env_id == 'env_056_act56side_dreamkeeper_manager_iter2' and enemy['id'] == 'enemy_1599_dctwch':
+        result.update(kind='reviving', block_cost=0, revive_ratio=1.0,
+                      revive_delay=b['Reborn.duration'] + b['Reborn.disappear_duration'])
+        result['unknown'].append('dctwch:phase2_extra_routes_aura_barrier_sp_drain_summons_and_doze_counter_not_simulated')
     elif enemy.get('skills') or enemy.get('talent_blackboard'):
         result.update(kind='unsupported')
         result['unknown'].append('unimplemented_enemy_skills_or_talents')
@@ -424,7 +500,8 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
         nonlocal revives, next_ready, invulnerable_until, defense, base_resistance, debuffed_until
         if now < next_ready:
             return 'hidden', 0
-        reduction = stacks * mechanics.get('reduction_per_stack', 0) if now >= stunned_until else 0
+        stack_reduction = stacks * mechanics.get('reduction_per_stack', 0) if now >= stunned_until else 0
+        reduction = min(1.0, stack_reduction + mechanics.get('damage_resistance', 0))
         resistance = max(0, base_resistance + effects.resistance_add(now)) * (
             1 + behavior.get('resistance_debuff', 0) if now < debuffed_until else 1)
         def_loss = effects.defense_stacks * (effect_rules['erosion_defense_loss'] if effect_rules else 0)
@@ -481,7 +558,11 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
             if effects.apply(spec['kind'], now, duration, ratio=spec.get('ratio')) and spec['duration'] == 'skill':
                 effects.statuses[-1]['bound_to_skill'] = True
 
-    while attacks < 100000:
+    flying = enemy.get('motion', enemy.get('data', {}).get('motion')) == 'FLY'
+    effective_skill = skill_enabled and (not flying or behavior.get('air_target_skill', False))
+    can_ever_hit = (not flying) or behavior.get('air_target_normal', False) or effective_skill
+
+    while can_ever_hit and attacks < 100000:
         next_attack = max(next_attack, next_ready)
         # Delayed damage precedes an ordinary attack at the same timestamp.
         delayed = bool(pending and pending[0][0] <= next_attack)
@@ -499,7 +580,7 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
         if sp_kind == 'INCREASE_WITH_TIME':
             free_time = max(0., now - max(last, active_until)) if active_until > last else now - last
             sp = min(need * sp_data.get('maxChargeTime', 1), sp + free_time * sp_rate)
-        if skill_enabled and not active and sp >= need and need > 0:
+        if effective_skill and not active and sp >= need and need > 0:
             sp -= need
             first_activation = now if first_activation is None else first_activation
             activations.append(now)
@@ -515,7 +596,11 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
             apply_controls('skill')
         last = now
         attacks += 1
-        if behavior['mode'] == 'cost' and active or (not active and behavior.get('normal_attack', True) is False):
+        can_hit = (behavior.get('air_target_skill', False) if active
+                   else behavior.get('air_target_normal', False)) if flying else True
+        if (behavior['mode'] == 'cost' and active
+                or (not active and behavior.get('normal_attack', True) is False)
+                or not can_hit):
             next_attack = now + attack_interval(attrs['baseAttackTime'], attrs['attackSpeed'])
             continue
         kind = behavior['damage_type'] if active else behavior.get('damage_type_normal', behavior['damage_type'])
@@ -650,17 +735,22 @@ def evaluate_plan(graph, content, box, catalog, chars, skills, ranges, *, horizo
     _require(graph.get('stage', {}).get('difficulty') == 'NORMAL',
              'Challenge combat evaluation is unsupported: difficulty runes are not simulated.')
     _, _, tiles = _map(graph)
+    try:
+        env = active_environment(graph)
+    except BattleSolverError:
+        env = None
     rows = []
     paths = {}
     for route in graph['routes']:
         trace = route_segments(route)
         cells = set()
-        if not trace['unsupported'] and route['motion_mode'] == 'WALK':
+        if not trace['unsupported'] and route['motion_mode'] in ('WALK', 'FLY'):
+            expand = _fly_line if route['motion_mode'] == 'FLY' else _shortest
             try:
                 for segment in trace['segments']:
                     cells.update(tuple(p) for p in segment)
                     for first, second in zip(segment, segment[1:]):
-                        cells.update(_shortest(tuple(first), tuple(second), tiles))
+                        cells.update(expand(tuple(first), tuple(second), tiles))
                 cells.discard(tuple(route['end']))
                 paths[route['index']] = cells
             except BattleSolverError:
@@ -729,11 +819,18 @@ def evaluate_plan(graph, content, box, catalog, chars, skills, ranges, *, horizo
         entry.update(status='conditional_estimate', behavior=behavior)
         unknown.extend(behavior['unknown'])
         base = {k: v[0] for k, v in bounds.items()}
+        if env and env.get('sp_recovery_add'):
+            base['spRecoveryPerSec'] = max(0.0, base['spRecoveryPerSec'] + env['sp_recovery_add'])
+            unknown.append(f"env:{env['id']}:sp_depletion_applied_without_field_or_aura_simulation")
         if tile['tile_key'] == 'tile_infection':
             effects = blackboard(tile['raw'].get('blackboard'))
             base['atk'] *= 1 + effects['atk']
             base['attackSpeed'] += effects['attack_speed']
             unknown.append('infection:self_damage_duration_and_healing_need_not_simulated')
+        elif tile['tile_key'] in ('tile_act56side_dream_road', 'tile_act56side_dream_wall'):
+            effects = blackboard(tile['raw'].get('blackboard'))
+            base['spRecoveryPerSec'] = max(0.0, base['spRecoveryPerSec'] + effects.get('sp_recovery_per_sec', 0.0))
+            unknown.append('dream_tile:periodic_sp_and_doze_extension_not_simulated')
         elif tile['tile_key'] not in ('tile_floor', 'tile_wall', 'tile_road'):
             unknown.append('placement_tile_effect:' + tile['tile_key'])
         range_id = char['phases'][progress.elite]['rangeId']
@@ -815,6 +912,7 @@ def evaluate_plan(graph, content, box, catalog, chars, skills, ranges, *, horizo
                         matchup['max_stacks_duel'] = duel(base, behavior, enemy, mechanics, horizon=horizon,
                             skill_enabled=behavior['automatic'] or spec.get('skill_usage', 0) != 0,
                             start_stacks=mechanics['max_stacks'], effect_rules=effect_rules)
+                    if mechanics.get('max_stacks') and mechanics.get('attack_per_stack'):
                         enemy_atk = enemy['attributes']['atk'] + mechanics['max_stacks'] * mechanics['attack_per_stack']
                         matchup['max_stacks_incoming_physical_dps'] = damage_packet(enemy_atk, 'physical',
                             defense=base['def'] * (1 + behavior['defense_up'])) / attack_interval(

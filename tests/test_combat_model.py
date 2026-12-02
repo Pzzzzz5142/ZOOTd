@@ -4,9 +4,10 @@ import unittest
 from dataclasses import replace
 
 from maa_planner.battle_solver import BattleSolverError
-from maa_planner.combat_model import (attack_interval, blackboard, blocking_queue, damage_packet,
-                                     duel, enemy_behavior, operator_attributes, route_segments,
-                                     skill_behavior, equipment_effects, evaluate_plan, rotation_estimate)
+from maa_planner.combat_model import (active_environment, attack_interval, blackboard, blocking_queue,
+                                     damage_packet, duel, enemy_behavior, operator_attributes,
+                                     route_segments, skill_behavior, equipment_effects, evaluate_plan,
+                                     rotation_estimate)
 from maa_planner.operator_box import Operator, ModuleProgress
 from maa_planner.copilot_matcher import OperatorIdentity
 
@@ -345,6 +346,69 @@ class DamageModelTests(unittest.TestCase):
         result = duel(fighter(), profile, target(), {'kind': 'ordinary'}, horizon=5)
         self.assertEqual((result['damage'], result['damage_instances']), (0, 0))
         self.assertEqual(result['attack_events'], 5)
+
+    def test_ground_only_operator_cannot_damage_flying_enemy_while_anti_air_can(self):
+        fly_target = dict(target(), motion='FLY')
+        ground_only = behavior(air_target_normal=False, air_target_skill=False)
+        res = duel(fighter(), ground_only, fly_target, {'kind': 'ordinary', 'block_cost': 0}, horizon=5)
+        self.assertEqual((res['damage'], res['attack_events'], res['skill_activations']), (0, 0, []))
+
+        skill_only = behavior(air_target_normal=False, air_target_skill=True)
+        res_skill = duel(fighter(), skill_only, fly_target, {'kind': 'ordinary', 'block_cost': 0}, horizon=4)
+        self.assertEqual(res_skill['skill_activations'], [2.0])
+        self.assertEqual(res_skill['damage'], 400)
+
+        full_aa = behavior(air_target_normal=True, air_target_skill=True)
+        res_aa = duel(fighter(), full_aa, fly_target, {'kind': 'ordinary', 'block_cost': 0}, horizon=4)
+        self.assertEqual(res_aa['damage'], 600)
+
+    def test_act56side_environment_and_enemies_bound_to_exact_identity(self):
+        env_graph = {'stage': {'difficulty': 'NORMAL'}, 'mechanics': {'runes': [{
+            'difficultyMask': 'ALL', 'key': 'env_system_new',
+            'blackboard': [
+                {'key': 'key', 'value': 0.0, 'valueStr': 'env_056_act56side_dreamkeeper_manager_iter2'},
+                {'key': 'disable_sp_burst', 'value': 1.0, 'valueStr': None},
+                {'key': 'sp_depletion_per_sec', 'value': -0.5, 'valueStr': None},
+            ]}]}}
+        self.assertEqual(active_environment(env_graph),
+                         {'id': 'env_056_act56side_dreamkeeper_manager_iter2', 'sp_recovery_add': -0.5})
+
+        bad_depletion = copy.deepcopy(env_graph)
+        bad_depletion['mechanics']['runes'][0]['blackboard'][2]['value'] = 0.5
+        with self.assertRaises(BattleSolverError):
+            active_environment(bad_depletion)
+        extra_param = copy.deepcopy(env_graph)
+        extra_param['mechanics']['runes'][0]['blackboard'].append({'key': 'unexpected', 'value': 1.0})
+        with self.assertRaises(BattleSolverError):
+            active_environment(extra_param)
+
+        dctles = {'id': 'enemy_10247_dctles', 'attributes': {'maxHp': 10000, 'atk': 150, 'def': 0, 'magicResistance': 0},
+                  'talent_blackboard': [{'key': 'Passive.damage_resistance', 'value': 0.8},
+                                        {'key': 'Passive.stack_cap', 'value': 10.0},
+                                        {'key': 'Passive.atk_per_stack', 'value': 80.0}]}
+        m_les = enemy_behavior(dctles, env_graph)
+        self.assertEqual((m_les['kind'], m_les['damage_resistance'], m_les['max_stacks']),
+                         ('directional_shield', 0.8, 10))
+        p_les = behavior()
+        p_les.update(attack_up=0., sp={'spType': 'INCREASE_WITH_TIME', 'initSp': 0, 'spCost': 99, 'maxChargeTime': 1})
+        res_les = duel(fighter(), p_les, dctles, m_les, horizon=1)
+        self.assertAlmostEqual(res_les['damage'], 20.0)
+
+        dctwch = {'id': 'enemy_1599_dctwch', 'motion': 'FLY',
+                  'attributes': {'maxHp': 56000, 'atk': 550, 'def': 500, 'magicResistance': 50},
+                  'talent_blackboard': [{'key': 'Reborn.duration', 'value': 1.0},
+                                        {'key': 'Reborn.disappear_duration', 'value': 3.0}]}
+        m_wch = enemy_behavior(dctwch, env_graph)
+        self.assertEqual((m_wch['kind'], m_wch['block_cost'], m_wch['revive_ratio'], m_wch['revive_delay']),
+                         ('reviving', 0, 1.0, 4.0))
+
+        # Wrong environment or unknown act56side enemy must stay unsupported.
+        wrong_env = {'stage': {'difficulty': 'NORMAL'}, 'mechanics': {'runes': [{
+            'difficultyMask': 'ALL', 'key': 'env_system_new',
+            'blackboard': [{'key': 'key', 'valueStr': 'env_044_act52side'}]}]}}
+        self.assertEqual(enemy_behavior(dctles, wrong_env)['kind'], 'unsupported')
+        unknown_enemy = {'id': 'enemy_99999_future', 'talent_blackboard': [{'key': 'x', 'value': 1.0}]}
+        self.assertEqual(enemy_behavior(unknown_enemy, env_graph)['kind'], 'unsupported')
 
 
 if __name__ == '__main__':

@@ -88,11 +88,19 @@ def matrix_contact_damage(problem, profile, point, facing, route, enemy_id):
     return hits * per_attack
 
 
+def _can_hit_route(profile, path, *, normal_only=False):
+    behavior = profile['row']['behavior']
+    if path.get('motion', 'WALK') == 'FLY':
+        return bool(behavior.get('normal_attack', True) and behavior.get('air_target_normal', False)
+                    if normal_only else behavior.get('air_target_skill', False))
+    return bool(behavior.get('normal_attack', True)) if normal_only else True
+
+
 def normal_fire_deficits(problem, selected, fire_routes):
     """Independent geometric cover plus a finite-contact floor for matrix leaks."""
     deficits = {}
     for route in sorted(fire_routes):
-        cover = any(p['row']['behavior'].get('normal_attack', True)
+        cover = any(_can_hit_route(p, problem.paths[route], normal_only=True)
                     and _footprint(p, cell, direction) & set(problem.paths[route]['terminal'][-2:])
                     for p, cell, direction in selected)
         matrices = {s['enemy_id'] for s in problem.spawns if s['route_index'] == route
@@ -131,7 +139,8 @@ def assess_formation(problem, formation):
                      and p['row']['block_count_normal'] >= 1 and p['row']['block_count_skill'] >= 2
                      and behavior['mode'] != 'cost', 'Unsupported blocker profile')
         elif item.role == 'healer':
-            _require(behavior['damage_type'] == 'healing', 'Unsupported healer profile')
+            _require(behavior.get('damage_type_normal', behavior['damage_type']) == 'healing',
+                     'Unsupported healer profile')
         elif item.role == 'damage':
             _require(behavior['damage_type'] != 'healing' and behavior['mode'] != 'cost',
                      'Unsupported damage profile')
@@ -161,7 +170,7 @@ def assess_formation(problem, formation):
             _require(any(item.role == 'blocker' and item.point in route['terminal'][-3:]
                          for _, item in selected), 'Blockable final approach lacks a blocker')
         if spawn['route_index'] in fire_routes:
-            _require(any(item.role == 'damage' and p['row']['behavior'].get('normal_attack', True)
+            _require(any(item.role == 'damage' and _can_hit_route(p, route, normal_only=True)
                          and _footprint(p, item.point, item.facing) & set(route['terminal'][-2:])
                          for p, item in selected), 'Exposed final approach lacks independent normal DPS')
     deficits = normal_fire_deficits(problem, [
@@ -177,8 +186,9 @@ def assess_formation(problem, formation):
             if item.role not in ('damage', 'blocker'):
                 continue
             contact = (len(_footprint(p, item.point, item.facing) & terminal)
-                       if p['row']['behavior'].get('normal_attack', True) else 0)
-            contact += .35 * len(_footprint(p, item.point, item.facing, skill=True) & terminal)
+                       if _can_hit_route(p, path, normal_only=True) else 0)
+            contact += .35 * (len(_footprint(p, item.point, item.facing, skill=True) & terminal)
+                              if _can_hit_route(p, path, normal_only=False) else 0)
             value += sum(s['count'] * _damage_rate(p, s['enemy_id'], problem.horizon)
                          for s in route_spawns) * contact / max(1, count)
             by_enemy = {m['enemy_id']: m for m in p['row']['matchups']}
@@ -309,7 +319,7 @@ def terminal_formation(problem, decisions):
         _require(len(selected) <= capacity - 2, 'Too many independent approaches for the supported formation')
 
     healer_pool = [p for p in profiles if p['position_type'] == 'RANGED'
-                   and p['row']['behavior']['damage_type'] == 'healing']
+                   and p['row']['behavior'].get('damage_type_normal', p['row']['behavior']['damage_type']) == 'healing']
     ranged = [p for p in profiles if p['position_type'] == 'RANGED'
               and p['row']['behavior']['damage_type'] not in ('healing',)
               and p['row']['behavior']['mode'] != 'cost']
@@ -333,7 +343,6 @@ def terminal_formation(problem, decisions):
 
     def fire_score(p, cell, direction, *, marginal=True):
         normal, active = _footprint(p, cell, direction), _footprint(p, cell, direction, skill=True)
-        basic = bool(p['row']['behavior'].get('normal_attack', True))
         result = 0
         for spawn in spawns:
             route = paths[spawn['route_index']]
@@ -341,7 +350,8 @@ def terminal_formation(problem, decisions):
             existing = sum(bool(_footprint(x['profile'], x['point'], x['facing']) & terminal)
                            for x in selected if x['role'] == 'damage') if marginal else 0
             # Skill downtime cannot replace basic coverage at the blue gate.
-            contact = (len(normal & terminal) if basic else 0) + .35 * len(active & terminal)
+            contact = ((len(normal & terminal) if _can_hit_route(p, route, normal_only=True) else 0)
+                       + .35 * (len(active & terminal) if _can_hit_route(p, route, normal_only=False) else 0))
             result += spawn['count'] * damage_rate(p, spawn['enemy_id']) * contact / (1 + existing)
         return result
 
@@ -353,10 +363,10 @@ def terminal_formation(problem, decisions):
                          and mechanics[s['enemy_id']].get('kind') == 'matrix'} for r in fire_routes}
     for p, cell, direction in candidates(damage_pool):
         damage_cells[cell] = max(damage_cells.get(cell, 0), fire_score(p, cell, direction, marginal=False))
-        if not p['row']['behavior'].get('normal_attack', True):
-            continue
         cover = _footprint(p, cell, direction)
         for r in fire_routes:
+            if not _can_hit_route(p, paths[r], normal_only=True):
+                continue
             if not cover & set(paths[r]['terminal'][-2:]):
                 continue
             potential = min((min(1, matrix_contact_damage(problem, p, cell, direction, r, eid)
@@ -424,7 +434,7 @@ def terminal_formation(problem, decisions):
                 if missing:
                     value += weights[r] * min(min(1, matrix_contact_damage(
                         problem, p, cell, direction, r, eid) / amount) for eid, amount in missing.items())
-                elif (need['coverage_missing'] and p['row']['behavior'].get('normal_attack', True)
+                elif (need['coverage_missing'] and _can_hit_route(p, paths[r], normal_only=True)
                       and _footprint(p, cell, direction) & set(paths[r]['terminal'][-2:])):
                     value += weights[r]
             return value
@@ -450,7 +460,7 @@ def terminal_formation(problem, decisions):
         route = paths[r]
         if not any(_footprint(x['profile'], x['point'], x['facing']) & set(route['terminal'][-2:])
                    for x in selected if x['role'] == 'damage'
-                   and x['profile']['row']['behavior'].get('normal_attack', True)):
+                   and _can_hit_route(x['profile'], route, normal_only=True)):
             missing.append(r)
     _require(not missing, 'Exposed final approaches lack independent normal DPS: ' + str(missing))
     _require(not normal_fire_deficits(problem, [

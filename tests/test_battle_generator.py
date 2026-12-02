@@ -190,6 +190,71 @@ class GeneratorTests(unittest.TestCase):
         p.spawns[-1].update(fragment=0, pre_delay=5)
         self.assertEqual(deployment_order(p, selected)[0]['role'], 'blocker')
 
+    def test_fly_route_requires_anti_air_normal_fire_and_rejects_ground_only_dps(self):
+        self.graph['enemies']['flyer'] = {
+            'id': 'flyer', 'name': 'Flyer', 'motion': 'FLY',
+            'attributes': {'maxHp': 3000, 'atk': 200, 'def': 100, 'magicResistance': 0,
+                           'moveSpeed': 1.0, 'baseAttackTime': 2.0, 'attackSpeed': 100.0},
+            'skills': None, 'talent_blackboard': None}
+        self.graph['routes'].append({
+            'index': 1, 'motion_mode': 'FLY', 'start': [0, 0], 'end': [5, 1],
+            'checkpoints': [{'type': 'MOVE', 'position': [2, 0]}]})
+        self.graph['spawns'].append({'enemy_id': 'flyer', 'route_index': 1, 'count': 2,
+                                     'wave': 0, 'fragment': 0, 'pre_delay': 10.0, 'interval': 2.0, 'raw': {}})
+        # Ground-only ranged DPS cannot satisfy the flying route.
+        self.profiles[1]['row']['behavior'].update(air_target_normal=False, air_target_skill=False)
+        with self.assertRaisesRegex(BattleSolverError, 'healing|normal'):
+            self.generate()
+        # Adding verified anti-air normal DPS satisfies the flying route.
+        self.profiles[1]['row']['behavior'].update(air_target_normal=True, air_target_skill=True)
+        self.profiles[1]['row']['matchups'].append({'enemy_id': 'flyer', 'duel': {'damage': 3000, 'kill_time': 2},
+                                                    'rotation': {'average_dps': 800, 'effects': {}}})
+        result = self.generate()
+        self.assertIn(1, result['generation']['metrics']['required_normal_fire_routes'])
+
+    def test_skill_only_healer_cannot_satisfy_normal_healing_coverage(self):
+        self.profiles[2]['row']['behavior']['damage_type_normal'] = 'arts'
+        with self.assertRaisesRegex(BattleSolverError, 'healing'):
+            self.generate()
+
+    def test_reviewed_dctwch_boss_branch_is_admitted_while_unknown_branch_fails_closed(self):
+        self.graph['mechanics']['runes'] = [{
+            'difficultyMask': 'ALL', 'key': 'env_system_new',
+            'blackboard': [
+                {'key': 'key', 'value': 0.0, 'valueStr': 'env_056_act56side_dreamkeeper_manager_iter2'},
+                {'key': 'disable_sp_burst', 'value': 1.0, 'valueStr': None},
+                {'key': 'sp_depletion_per_sec', 'value': -0.5, 'valueStr': None},
+            ]}]
+        self.graph['enemies']['enemy_1599_dctwch'] = {
+            'id': 'enemy_1599_dctwch', 'name': 'Witch', 'motion': 'FLY',
+            'attributes': {'maxHp': 56000, 'atk': 550, 'def': 500, 'magicResistance': 50,
+                           'moveSpeed': 1.0, 'baseAttackTime': 3.0, 'attackSpeed': 100.0},
+            'skills': None,
+            'talent_blackboard': [
+                {'key': 'Reborn.duration', 'value': 1.0, 'valueStr': None},
+                {'key': 'Reborn.disappear_duration', 'value': 3.0, 'valueStr': None},
+                {'key': 'Reborn.branch_id', 'value': 0.0, 'valueStr': 'dctwch_p2_route'},
+            ]}
+        self.graph['routes'].append({'index': 1, 'motion_mode': 'FLY', 'start': [0, 0], 'end': [5, 1],
+                                     'checkpoints': []})
+        self.graph['spawns'].append({'enemy_id': 'enemy_1599_dctwch', 'route_index': 1, 'count': 1,
+                                     'wave': 0, 'fragment': 0, 'pre_delay': 20.0, 'interval': 1.0, 'raw': {}})
+        self.graph['mechanics']['extraRoutes'] = [{'motionMode': 'FLY'}]
+        self.graph['mechanics']['branches'] = {
+            'dctwch_p2_route': {'phases': [{'actions': [
+                {'actionType': 'SPAWN', 'key': 'enemy_1599_dctwch', 'count': 1, 'routeIndex': 0}]}]}}
+        self.profiles[1]['row']['behavior'].update(air_target_normal=True, air_target_skill=True)
+        self.profiles[1]['row']['matchups'].append({'enemy_id': 'enemy_1599_dctwch',
+                                                    'duel': {'damage': 56000, 'kill_time': 40},
+                                                    'rotation': {'average_dps': 1200, 'effects': {}}})
+        result = self.generate()
+        self.assertEqual(result['generation']['proof_status'], 'unproven')
+
+        # Mixed enemy in the boss branch or out-of-range extraRoute must fail closed.
+        self.graph['mechanics']['branches']['dctwch_p2_route']['phases'][0]['actions'][0]['key'] = 'enemy_other'
+        with self.assertRaisesRegex(BattleSolverError, 'Conditional wave branches'):
+            self.generate()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -10,14 +10,15 @@ import copy
 import itertools
 import math
 
-from .battle_solver import (BattleSolverError, _device_tiles, _map, _mechanics,
+from .battle_solver import (BattleSolverError, _device_tiles, _fly_line, _map, _mechanics,
                             _require, _shortest, compile_copilot)
-from .combat_model import enemy_behavior, evaluate_plan, route_segments, skill_behavior
+from .combat_model import active_environment, enemy_behavior, evaluate_plan, route_segments, skill_behavior
 from .util import canonical_json, sha256_bytes
-from .battle_search import SearchProblem, assess_formation, blocker_healing_need, _footprint
+from .battle_search import (SearchProblem, _can_hit_route, _footprint, assess_formation,
+                            blocker_healing_need)
 from .battle_strategies import SearchBudget, get_strategy, run_search
 
-GENERATOR_VERSION = 7
+GENERATOR_VERSION = 8
 
 
 def deployment_order(problem, selected):
@@ -37,7 +38,7 @@ def deployment_order(problem, selected):
             if item['role'] == 'blocker':
                 covers = m.get('block_cost', 1) > 0 and cell in path['terminal'][-3:]
             else:
-                covers = p['row']['behavior'].get('normal_attack', True) and bool(
+                covers = _can_hit_route(p, path, normal_only=True) and bool(
                     _footprint(p, cell, facing) & set(path['terminal'][-4:]))
             if covers:
                 times.append(tuple(s.get(k, math.inf) for k in ('wave', 'fragment', 'pre_delay')))
@@ -56,11 +57,44 @@ def deployment_order(problem, selected):
     return order + healers
 
 
+def _validated_boss_route_branches(graph, spawns):
+    """Accept only the reviewed phase-2 route-switch branch table for enemy_1599_dctwch."""
+    branches = graph.get('mechanics', {}).get('branches') or {}
+    if not branches:
+        return
+    _require(isinstance(branches, dict), 'Conditional wave branches need an adapter')
+    extra_count = len(graph.get('mechanics', {}).get('extraRoutes') or [])
+    boss_branches = set()
+    for s in spawns:
+        eid = s['enemy_id']
+        if eid != 'enemy_1599_dctwch':
+            continue
+        for row in graph['enemies'][eid].get('talent_blackboard') or []:
+            if row.get('key') == 'Reborn.branch_id' and isinstance(row.get('valueStr'), str):
+                boss_branches.add(row['valueStr'])
+    for key, branch in branches.items():
+        _require(key in boss_branches and isinstance(branch, dict),
+                 'Conditional wave branches need an adapter')
+        phases = branch.get('phases')
+        _require(isinstance(phases, list) and bool(phases),
+                 'Conditional wave branches need an adapter')
+        for phase in phases:
+            actions = phase.get('actions') if isinstance(phase, dict) else None
+            _require(isinstance(actions, list) and bool(actions),
+                     'Conditional wave branches need an adapter')
+            for action in actions:
+                _require(isinstance(action, dict)
+                         and action.get('actionType') == 'SPAWN'
+                         and action.get('key') == 'enemy_1599_dctwch'
+                         and type(action.get('routeIndex')) is int
+                         and 0 <= action['routeIndex'] < extra_count,
+                         'Conditional wave branches need an adapter')
+
+
 def active_spawns(graph):
     """Resolve only the observed normal/challenge hidden-group enable rune."""
     enabled = set()
     difficulty = graph['stage']['difficulty']
-    _require(not graph.get('mechanics', {}).get('branches'), 'Conditional wave branches need an adapter')
     for rune in graph.get('mechanics', {}).get('runes') or []:
         if rune.get('key') != 'level_hidden_group_enable':
             continue
@@ -80,6 +114,7 @@ def active_spawns(graph):
         hidden = raw.get('hiddenGroup')
         if hidden is None or hidden in enabled:
             result.append(spawn)
+    _validated_boss_route_branches(graph, result)
     return result
 
 
@@ -92,17 +127,20 @@ def terminal_paths(graph, spawns):
         if route['index'] not in active:
             continue
         trace = route_segments(route)
-        _require(not trace['unsupported'] and route['motion_mode'] == 'WALK',
+        motion = route['motion_mode']
+        _require(not trace['unsupported'] and motion in ('WALK', 'FLY'),
                  'Generator cannot expand route ' + str(route['index']))
+        expand = _fly_line if motion == 'FLY' else _shortest
         segments = []
         for segment in trace['segments']:
             cells = [tuple(segment[0])]
             for start, end in zip(segment, segment[1:]):
-                cells.extend(_shortest(tuple(start), tuple(end), tiles)[1:])
+                cells.extend(expand(tuple(start), tuple(end), tiles)[1:])
             segments.append(cells)
         _require(segments and len(segments[-1]) > 1, 'No visible final route approach')
         result[route['index']] = {'cells': set(itertools.chain.from_iterable(segments)),
-                                  'terminal': segments[-1][:-1], 'goal': tuple(route['end'])}
+                                  'terminal': segments[-1][:-1], 'goal': tuple(route['end']),
+                                  'motion': motion}
     _require(active == set(result), 'Active spawn references a missing route')
     return result
 
@@ -137,7 +175,8 @@ def _profiles(graph, box, catalog, chars, skills, ranges, equipment, metadata, h
                      and t['buildable'] in (char['position'], 'ALL')]
             if not legal:
                 continue
-            position = legal[0]
+            neutral = [p for p in legal if tiles[p]['tile_key'] in ('tile_road', 'tile_wall', 'tile_floor')]
+            position = neutral[0] if neutral else legal[0]
             requirements = {'elite': progress.elite, 'level': progress.level, 'skill_level': level}
             identity = catalog.resolve(char['name'])
             module_slot = next((n for n, mid in identity.modules.items()
@@ -188,9 +227,7 @@ def prepare_problem(graph, box, catalog, chars, skills, ranges, *, research,
         if rune.get('difficultyMask') in ('NORMAL', 'ALL'):
             _require(rune.get('key') in ('env_system_new', 'level_hidden_group_enable'),
                      'Unmodeled active level rune: ' + str(rune.get('key')))
-            if rune.get('key') == 'env_system_new':
-                _require(rune.get('blackboard') == [dict(key='key', value=0.0,
-                         valueStr='env_044_act52side')], 'Unmodeled active environment')
+    active_environment(graph)
     _require(isinstance(research.get('sources'), list) and research['sources'], 'Research sources missing')
     _require(type(horizon) in (int, float) and 1 <= horizon <= 600, 'Invalid generator horizon')
     capacity = graph['options']['characterLimit']
