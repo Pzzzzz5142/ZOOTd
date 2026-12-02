@@ -337,17 +337,29 @@ def terminal_formation(problem, decisions):
         ranked = sorted((r for r in ranked if r[0] > 0), key=lambda r: (
             priority(r[1], r[2], r[3]), r[0],
             -r[1]['cost'], r[1]['oper']['name'], -r[2][1], -r[2][0], r[3]), reverse=True)
-        # Equivalent facings should not spend the entire alternative budget.
-        unique, seen = [], set()
+        # Equivalent facings should not spend the entire alternative budget, and
+        # distinct operators should appear before repeating the same operator at
+        # secondary tiles when backtracking within a narrow branch width.
+        deduped, seen = [], set()
         for value, p, cell, direction in ranked:
             key = (p['oper']['name'], p['oper']['skill'], cell,
                    frozenset(_footprint(p, cell, direction)),
                    frozenset(_footprint(p, cell, direction, skill=True)))
             if key not in seen:
                 seen.add(key)
-                unique.append((value, p, cell, direction))
+                deduped.append((value, p, cell, direction))
+        unique, used_names, overflow = [], set(), []
+        for item in deduped:
+            name = item[1]['oper']['name']
+            if name not in used_names:
+                used_names.add(name)
+                unique.append(item)
                 if len(unique) >= decisions.branch_width:
                     break
+            else:
+                overflow.append(item)
+        if len(unique) < decisions.branch_width:
+            unique.extend(overflow[:decisions.branch_width - len(unique)])
         _require(bool(unique), 'Required role has no useful legal coverage')
         _, profile, cell, direction = decisions.pick(unique)
         return profile, cell, direction
@@ -391,8 +403,11 @@ def terminal_formation(problem, decisions):
             row = p['row']
             survival = (row['attributes']['maxHp'][0] / 2000 + row['attributes']['def'][0] / 500
                         + row['self_heal_per_second_skill'] / 150)
+            normal = _footprint(p, cell, direction)
             cover = _footprint(p, cell, direction, skill=True)
-            damage = sum(damage_rate(p, s['enemy_id']) * min(3, len(cover & paths[s['route_index']]['cells']))
+            damage = sum(damage_rate(p, s['enemy_id']) * (
+                         min(3, len(normal & paths[s['route_index']]['cells']))
+                         + .35 * min(3, len(cover & paths[s['route_index']]['cells'])))
                          for s in spawns if s['route_index'] in intercepted)
             return sum(weights[r] for r in intercepted) * (10 + survival) + damage / 500 - p['cost'] / 10
         profile, cell, direction = best(blockers, block_score, priority=block_affordability)
@@ -429,7 +444,8 @@ def terminal_formation(problem, decisions):
         for spawn in spawns:
             route = paths[spawn['route_index']]
             terminal = set(route['terminal'][-4:])
-            existing = sum(bool(_footprint(x['profile'], x['point'], x['facing']) & terminal)
+            existing = sum(bool(_can_hit_route(x['profile'], route, normal_only=True)
+                                and _footprint(x['profile'], x['point'], x['facing']) & terminal)
                            for x in selected if x['role'] == 'damage') if marginal else 0
             # Skill downtime cannot replace basic coverage at the blue gate.
             contact = ((len(normal & terminal) if _can_hit_route(p, route, normal_only=True) else 0)
