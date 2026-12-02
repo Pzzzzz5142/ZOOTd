@@ -70,12 +70,20 @@ class Formation:
     retire_dp: bool = False
 
 
-def _blocker_stalled(profile, enemy_id):
+def _profile_row(profile, tiles=None, point=None):
+    """Return tile-specific combat evaluation when the tile has a modeled effect."""
+    if tiles is not None and point is not None and point in tiles:
+        return profile.get('tile_rows', {}).get(tiles[point]['tile_key'], profile['row'])
+    return profile['row']
+
+
+def _blocker_stalled(profile, enemy_id, *, row=None):
     """True when modeled combat shows this blocker cannot kill the enemy in the horizon."""
-    matchup = next((m for m in profile['row']['matchups'] if m['enemy_id'] == enemy_id), None)
+    row = profile['row'] if row is None else row
+    matchup = next((m for m in row['matchups'] if m['enemy_id'] == enemy_id), None)
     if matchup is not None:
         return matchup.get('duel', {}).get('kill_time') is None
-    return profile['row']['behavior'].get('damage_type') == 'healing'
+    return row['behavior'].get('damage_type') == 'healing'
 
 
 def required_normal_fire_targets(problem, blockers):
@@ -96,7 +104,7 @@ def required_normal_fire_targets(problem, blockers):
         for s in problem.spawns)}
     stalled = {point for profile, point in blockers if any(
         problem.mechanics[s['enemy_id']].get('block_cost', 1) > 0
-        and _blocker_stalled(profile, s['enemy_id'])
+        and _blocker_stalled(profile, s['enemy_id'], row=_profile_row(profile, problem.tiles, point))
         and point in problem.paths[s['route_index']]['cells']
         for s in problem.spawns)}
     goal_routes, stalled_by_route = set(), {}
@@ -253,9 +261,10 @@ def assess_formation(problem, formation):
                        if _can_hit_route(p, path, normal_only=True) else 0)
             contact += .35 * (len(_footprint(p, item.point, item.facing, skill=True) & terminal)
                               if _can_hit_route(p, path, normal_only=False) else 0)
-            value += sum(s['count'] * _damage_rate(p, s['enemy_id'], problem.horizon)
+            row = _profile_row(p, problem.tiles, item.point)
+            value += sum(s['count'] * _damage_rate(p, s['enemy_id'], problem.horizon, row=row)
                          for s in route_spawns) * contact / max(1, count)
-            by_enemy = {m['enemy_id']: m for m in p['row']['matchups']}
+            by_enemy = {m['enemy_id']: m for m in row['matchups']}
             control += sum(s['count'] * by_enemy.get(s['enemy_id'], {}).get('rotation', {}).get(
                 'effects', {}).get('movement_delay_equivalent_seconds', 0)
                 for s in route_spawns) * contact / (max(1, count) * problem.horizon)
@@ -297,13 +306,14 @@ def _footprint(profile, point, facing, *, skill=False):
             (_rotate(offset, facing) for offset in offsets)}
 
 
-def _damage_rate(profile, eid, horizon):
-    m = next((m for m in profile['row']['matchups'] if m['enemy_id'] == eid), None)
+def _damage_rate(profile, eid, horizon, *, row=None):
+    row = profile['row'] if row is None else row
+    m = next((m for m in row['matchups'] if m['enemy_id'] == eid), None)
     if m is None:
         return 0
     duel = m['duel']
     finite = duel['damage'] / ((duel['kill_time'] if duel['kill_time'] is not None else horizon)
-                              + profile['row']['attack_interval_normal'])
+                              + row['attack_interval_normal'])
     return .5 * finite + .5 * m['rotation']['average_dps']
 
 
@@ -364,8 +374,8 @@ def terminal_formation(problem, decisions):
         _, profile, cell, direction = decisions.pick(unique)
         return profile, cell, direction
 
-    def damage_rate(profile, eid):
-        return _damage_rate(profile, eid, horizon)
+    def damage_rate(profile, eid, *, cell=None):
+        return _damage_rate(profile, eid, horizon, row=_profile_row(profile, tiles, cell))
 
     # Cover all blockable final approaches, rather than placing one defender per
     # spawn/route ID. A single choke can service many routes to the same goal.
@@ -400,12 +410,12 @@ def terminal_formation(problem, decisions):
             intercepted = {r for r in needed if cell in paths[r]['terminal'][-3:]}
             if not intercepted:
                 return 0
-            row = p['row']
+            row = _profile_row(p, tiles, cell)
             survival = (row['attributes']['maxHp'][0] / 2000 + row['attributes']['def'][0] / 500
                         + row['self_heal_per_second_skill'] / 150)
             normal = _footprint(p, cell, direction)
             cover = _footprint(p, cell, direction, skill=True)
-            damage = sum(damage_rate(p, s['enemy_id']) * (
+            damage = sum(damage_rate(p, s['enemy_id'], cell=cell) * (
                          min(3, len(normal & paths[s['route_index']]['cells']))
                          + .35 * min(3, len(cover & paths[s['route_index']]['cells'])))
                          for s in spawns if s['route_index'] in intercepted)
@@ -450,7 +460,7 @@ def terminal_formation(problem, decisions):
             # Skill downtime cannot replace basic coverage at the blue gate.
             contact = ((len(normal & terminal) if _can_hit_route(p, route, normal_only=True) else 0)
                        + .35 * (len(active & terminal) if _can_hit_route(p, route, normal_only=False) else 0))
-            result += spawn['count'] * damage_rate(p, spawn['enemy_id']) * contact / (1 + existing)
+            result += spawn['count'] * damage_rate(p, spawn['enemy_id'], cell=cell) * contact / (1 + existing)
         return result
 
     # Select a small healing network before committing ranged placements. The
@@ -493,8 +503,8 @@ def terminal_formation(problem, decisions):
         useful = sorted((v for cell, v in damage_cells.items() if cell in coverage - cells), reverse=True)
         if len(useful) < damage_slots:
             continue
-        value = sum(useful[:damage_slots]) + sum(h[0]['row']['healing_per_second_skill_per_target']
-                    * h[0]['row']['healing_target_limit_skill'] for h in network)
+        value = sum(useful[:damage_slots]) + sum(_profile_row(h[0], tiles, h[1])['healing_per_second_skill_per_target']
+                    * _profile_row(h[0], tiles, h[1])['healing_target_limit_skill'] for h in network)
         # Do not choose a medic network that strands the only adequate normal
         # fire outside healing. This remains an optimistic placement bound;
         # distinct operators and the final damage gate are checked afterwards.

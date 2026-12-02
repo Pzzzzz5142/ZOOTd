@@ -275,6 +275,23 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual([x['profile']['oper']['name'] for x in order],
                          ['Guard', 'AntiAir', 'Medic', 'ParkedGuard', 'ParkedCaster'])
 
+    def test_search_prefers_modeled_dream_tile_when_sp_recovery_increases_dps(self):
+        # Give two equivalent ranged tiles (2, 0) and (3, 0) where only (3, 0)
+        # is a dream wall whose tile-specific evaluation yields higher DPS.
+        for tile in self.graph['map']['tiles']:
+            if (tile['x'], tile['y']) == (3, 0):
+                tile['tile_key'] = 'tile_act56side_dream_wall'
+        dream_row = copy.deepcopy(self.profiles[1]['row'])
+        dream_row['matchups'][0]['rotation']['average_dps'] *= 2
+        self.profiles[1]['tile_rows'] = {'tile_act56side_dream_wall': dream_row}
+        self.profiles[1]['normal_offsets'] = [[0, 0], [0, 1]]
+        self.profiles[1]['skill_offsets'] = [[0, 0], [0, 1]]
+        self.profiles[2]['normal_offsets'] = [[x, y] for x in range(-5, 6) for y in range(-3, 4)]
+        self.profiles[2]['skill_offsets'] = self.profiles[2]['normal_offsets']
+        result = self.generate(strategy='greedy')
+        caster = next(c for c in result['generation']['choices'] if c['role'] == 'damage')
+        self.assertEqual(caster['location'], [3, 0])
+
     def test_fly_route_requires_anti_air_normal_fire_and_rejects_ground_only_dps(self):
         self.graph['enemies']['flyer'] = {
             'id': 'flyer', 'name': 'Flyer', 'motion': 'FLY',
