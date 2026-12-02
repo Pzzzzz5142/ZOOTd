@@ -203,6 +203,42 @@ class GeneratorTests(unittest.TestCase):
         order = deployment_order(p, selected)
         self.assertEqual([x['role'] for x in order], ['blocker', 'damage', 'healer'])
 
+    def test_opening_dp_affordability_prefers_affordable_blocker_over_expensive_one(self):
+        self.graph['options'].update(initialCost=10, costIncreaseTime=1.0, moveMultiplier=0.5)
+        self.graph['enemies']['enemy']['attributes']['moveSpeed'] = 3.0
+        self.graph['spawns'][0].update(wave=0, fragment=0, pre_delay=3.0)
+        # Expensive blocker (cost 23) has higher damage than cheap blocker (cost 10),
+        # but passive budget before arrival (~5.7s -> ~13.7 DP) cannot afford cost 23.
+        self.profiles[0]['cost'] = 23
+        self.profiles[0]['row']['matchups'][0]['duel'] = {'damage': 100000, 'kill_time': 1}
+        self.profiles[0]['row']['matchups'][0]['rotation']['average_dps'] = 100000
+        cheap = profile('Special', 'blocker', [[0, 0], [1, 0]])
+        cheap['cost'] = 10
+        self.profiles.append(cheap)
+        result = self.generate()
+        blocker = next(c for c in result['generation']['choices'] if c['role'] == 'blocker')
+        self.assertEqual(blocker['name'], 'Special')
+
+    def test_second_lane_blocker_precedes_redundant_dps_units(self):
+        second = profile('Guard2', 'blocker', [[0, 0], [1, 0]])
+        second['cost'] = 23
+        dps2 = profile('Caster2', 'damage', [[0, 0], [1, 0], [2, 0]])
+        dps2['cost'] = 20
+        selected = [
+            {'profile': self.profiles[0], 'point': (3, 1), 'facing': 'Right', 'role': 'blocker'},
+            {'profile': second, 'point': (4, 1), 'facing': 'Right', 'role': 'blocker'},
+            {'profile': self.profiles[1], 'point': (3, 0), 'facing': 'Down', 'role': 'damage'},
+            {'profile': dps2, 'point': (2, 0), 'facing': 'Down', 'role': 'damage'},
+            {'profile': self.profiles[2], 'point': (1, 0), 'facing': 'Right', 'role': 'healer'},
+        ]
+        paths = {0: {'terminal': [(0, 1), (1, 1), (2, 1), (3, 1)], 'motion': 'WALK'},
+                 1: {'terminal': [(0, 2), (1, 2), (4, 1)], 'motion': 'WALK'}}
+        p = SimpleNamespace(paths=paths, mechanics={'enemy': {'block_cost': 1}},
+                            spawns=[{'enemy_id': 'enemy', 'route_index': 0, 'wave': 0, 'fragment': 0, 'pre_delay': 3.0},
+                                    {'enemy_id': 'enemy', 'route_index': 1, 'wave': 0, 'fragment': 0, 'pre_delay': 25.0}])
+        order = deployment_order(p, selected)
+        self.assertEqual([x['role'] for x in order[:2]], ['blocker', 'blocker'])
+
     def test_fly_route_requires_anti_air_normal_fire_and_rejects_ground_only_dps(self):
         self.graph['enemies']['flyer'] = {
             'id': 'flyer', 'name': 'Flyer', 'motion': 'FLY',

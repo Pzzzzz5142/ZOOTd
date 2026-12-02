@@ -15,7 +15,7 @@ from .battle_solver import (BattleSolverError, _device_tiles, _fly_line, _map, _
 from .combat_model import active_environment, enemy_behavior, evaluate_plan, route_segments, skill_behavior
 from .util import canonical_json, sha256_bytes
 from .battle_search import (SearchProblem, _can_hit_route, _footprint, assess_formation,
-                            blocker_healing_need)
+                            blocker_healing_need, opening_spawn_eta, passive_dp_budget)
 from .battle_strategies import SearchBudget, get_strategy, run_search
 
 GENERATOR_VERSION = 8
@@ -28,12 +28,14 @@ def deployment_order(problem, selected):
     clock. Initially inactive reviving objects do not invent immediate pressure.
     This is an ordering heuristic, not a DP/arrival-time feasibility proof.
     """
-    def first_pressure(item):
+    def unit_times(item, *, unblockable_only=False):
         p, cell, facing = item['profile'], item['point'], item['facing']
         times = []
         for s in problem.spawns:
             m, path = problem.mechanics[s['enemy_id']], problem.paths[s['route_index']]
             if m.get('initial_hp_ratio') is not None and m.get('revive_ratio') == 0:
+                continue
+            if unblockable_only and m.get('block_cost', 1) != 0:
                 continue
             if item['role'] == 'blocker':
                 covers = m.get('block_cost', 1) > 0 and cell in path['terminal'][-3:]
@@ -42,14 +44,40 @@ def deployment_order(problem, selected):
                     _footprint(p, cell, facing) & set(path['terminal'][-4:]))
             if covers:
                 times.append(tuple(s.get(k, math.inf) for k in ('wave', 'fragment', 'pre_delay')))
-        return (min(times, default=(math.inf,) * 3), 0 if item['role'] == 'blocker' else 1,
-                p['cost'], p['oper']['name'])
+        return min(times, default=(math.inf,) * 3)
 
     dp = [x for x in selected if x['role'] == 'dp']
     healers = sorted((x for x in selected if x['role'] == 'healer'),
                      key=lambda x: (x['profile']['cost'], x['profile']['oper']['name']))
-    combat = sorted((x for x in selected if x['role'] in ('blocker', 'damage')), key=first_pressure)
-    order, first_medic_added = list(dp), False
+    blockers = [x for x in selected if x['role'] == 'blocker']
+    earliest_block = min((unit_times(x) for x in blockers), default=(math.inf,) * 3)
+
+    def combat_key(item):
+        t_first = unit_times(item)
+        if item['role'] == 'damage' and unit_times(item, unblockable_only=True) < earliest_block:
+            tier = 0
+        elif item['role'] == 'blocker':
+            tier = 1
+        else:
+            tier = 2
+        return (tier, t_first, item['profile']['cost'], item['profile']['oper']['name'])
+
+    combat = sorted((x for x in selected if x['role'] in ('blocker', 'damage')), key=combat_key)
+    urgent = []
+    if dp and combat and combat[0]['role'] == 'blocker' and getattr(problem, 'initial_cost', None) is not None:
+        first_blocker = combat[0]
+        etas = [eta for s in problem.spawns
+                if problem.mechanics[s['enemy_id']].get('block_cost', 1) > 0
+                and first_blocker['point'] in problem.paths[s['route_index']]['terminal'][-3:]
+                for eta in (opening_spawn_eta(problem, s),) if eta is not None]
+        if etas:
+            earliest = min(etas)
+            budget = passive_dp_budget(problem, earliest)
+            dp_cost = sum(x['profile']['cost'] for x in dp)
+            b_cost = first_blocker['profile']['cost']
+            if budget is not None and b_cost <= budget < dp_cost + b_cost:
+                urgent.append(combat.pop(0))
+    order, first_medic_added = urgent + list(dp), False
     for item in combat:
         order.append(item)
         if item['role'] == 'damage' and healers and not first_medic_added:
@@ -242,9 +270,14 @@ def prepare_problem(graph, box, catalog, chars, skills, ranges, *, research,
                                    equipment, equip_metadata, horizon, effect_rules)
     _, _, tiles = _map(graph)
     devices = _device_tiles(graph, tiles)
+    route_waits = {route['index']: route_segments(route)['wait_seconds']
+                   for route in graph['routes'] if route['index'] in paths}
     problem = SearchProblem(profiles, tiles, devices, paths, spawns, mechanics, capacity, horizon,
         enemy_attributes={eid: e['attributes'] for eid, e in graph['enemies'].items()},
-        move_multiplier=graph['options'].get('moveMultiplier'))
+        move_multiplier=graph['options'].get('moveMultiplier'),
+        initial_cost=graph['options'].get('initialCost'),
+        cost_increase_time=graph['options'].get('costIncreaseTime'),
+        route_waits=route_waits)
     return problem, excluded
 
 
