@@ -535,5 +535,57 @@ class CopilotRunTests(unittest.TestCase):
                 self.assertNotIn('private', json.dumps(audit))
 
 
+class CopilotStaticCacheTests(unittest.TestCase):
+    def test_fetch_catalog_reuses_verified_revision_cache_and_refetches_tampered_bytes(self):
+        from maa_planner.copilot_static import fetch_catalog
+        from maa_planner.util import sha256_bytes
+
+        chars = {'char_001_a': {'name': 'Alpha', 'skills': [{'skillId': 'sk_1'}]}}
+        equips = {'charEquip': {'char_001_a': ['eq_x']}, 'equipDict': {'eq_x': {'typeName2': 'X'}}}
+        battle = {'chars': {'char_001_a': {'name': 'Alpha'}}}
+        payloads = {
+            'character_table.json': json.dumps(chars).encode(),
+            'uniequip_table.json': json.dumps(equips).encode(),
+        }
+        calls = []
+
+        class FakeResp:
+            def __init__(self, raw):
+                self.raw = raw
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self, _limit):
+                return self.raw
+
+        class FakeOpener:
+            def open(self, url, timeout=30):
+                calls.append(url)
+                name = url.rsplit('/', 1)[-1]
+                return FakeResp(payloads[name])
+
+        rev = 'b' * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            cat1, ev1 = fetch_catalog(battle, cache_dir=cache, revision=rev, opener=FakeOpener())
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(all(f'/{rev}/' in u for u in calls))
+            self.assertEqual(cat1.resolve('Alpha').modules, {1: 'eq_x'})
+            self.assertFalse(ev1['character_table.json'].get('cached', False))
+
+            # Second call with exact revision reuses verified cache without network.
+            cat2, ev2 = fetch_catalog(battle, cache_dir=cache, revision=rev, opener=FakeOpener())
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(ev2['character_table.json']['cached'])
+            self.assertEqual(ev2['character_table.json']['sha256'], sha256_bytes(payloads['character_table.json']))
+            self.assertEqual(cat2.resolve('Alpha').skills, {1: 'sk_1'})
+
+            # Tampered cache bytes are rejected and refetched from pinned revision.
+            (cache / 'character_table.json').write_bytes(b'{"tampered": true}')
+            fetch_catalog(battle, cache_dir=cache, revision=rev, opener=FakeOpener())
+            self.assertEqual(len(calls), 3)
+
+
 if __name__ == '__main__':
     unittest.main()

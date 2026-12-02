@@ -608,7 +608,11 @@ def experiment(root: Path, stage: str, profile: str | None, *, limits: RetryLimi
             proof_context = (copilot_capability.prepare(root, canonical, code)
                              if prove_capability else None)
             phase = 'static_catalog'
-            catalog, audit['static_sources'] = fetch_catalog(decode((root / 'var/data/resource/battle_data.json').read_bytes()))
+            nav_rev = (stages.evidence or {}).get('revision') if hasattr(stages, 'evidence') else None
+            static_cache = (root / 'var/cache/battle-data' / nav_rev / 'static') if isinstance(nav_rev, str) else None
+            catalog_kwargs = {'cache_dir': static_cache, 'revision': nav_rev} if static_cache is not None else {}
+            catalog, audit['static_sources'] = fetch_catalog(
+                decode((root / 'var/data/resource/battle_data.json').read_bytes()), **catalog_kwargs)
             phase = 'query_match'
             prts = (PrtsCopilotClient(stages) if copilot_file is None else
                     LocalCopilotClient(stages, copilot_file, snapshot=run / 'source-file.json'))
