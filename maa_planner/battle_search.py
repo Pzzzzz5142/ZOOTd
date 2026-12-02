@@ -69,22 +69,52 @@ class Formation:
     retire_dp: bool = False
 
 
-def required_normal_fire_routes(problem, blockers):
-    """A crossing heavy enemy can consume a defender's entire block capacity.
+def _blocker_stalled(profile, enemy_id):
+    """True when modeled combat shows this blocker cannot kill the enemy in the horizon."""
+    matchup = next((m for m in profile['row']['matchups'] if m['enemy_id'] == enemy_id), None)
+    if matchup is not None:
+        return matchup.get('duel', {}).get('kill_time') is None
+    return profile['row']['behavior'].get('damage_type') == 'healing'
 
-    Without a shared blocking/kill-time simulation, do not credit that defender
-    with also stopping the other stream. Require independent normal fire near
-    its goal, as already required for unblockable enemies. This is a coverage
+
+def required_normal_fire_targets(problem, blockers):
+    """Map routes needing independent normal fire to the cells that fire must reach.
+
+    A crossing heavy enemy can consume a defender's entire block capacity, and
+    an enemy the blocker cannot kill within the horizon can hold block capacity
+    indefinitely. Without a shared blocking/kill-time simulation, do not credit
+    that defender with holding the stream alone: unblockable and heavy-saturated
+    streams need independent normal fire near the goal, while a stalled blocker
+    needs independent normal fire on its blocking tile. This is a coverage
     constraint, not a claim that the fire kills enemies before they arrive.
     """
-    saturated = {point for profile, point in blockers if any(
+    heavy_saturated = {point for profile, point in blockers if any(
         problem.mechanics[s['enemy_id']].get('block_cost', 1)
         >= profile['row']['block_count_skill']
         and point in problem.paths[s['route_index']]['cells']
         for s in problem.spawns)}
-    return {s['route_index'] for s in problem.spawns
-            if problem.mechanics[s['enemy_id']].get('block_cost', 1) == 0
-            or saturated & set(problem.paths[s['route_index']]['terminal'][-3:])}
+    stalled = {point for profile, point in blockers if any(
+        problem.mechanics[s['enemy_id']].get('block_cost', 1) > 0
+        and _blocker_stalled(profile, s['enemy_id'])
+        and point in problem.paths[s['route_index']]['cells']
+        for s in problem.spawns)}
+    goal_routes, stalled_by_route = set(), {}
+    for s in problem.spawns:
+        route = s['route_index']
+        terminal3 = set(problem.paths[route]['terminal'][-3:])
+        if (problem.mechanics[s['enemy_id']].get('block_cost', 1) == 0
+                or heavy_saturated & terminal3):
+            goal_routes.add(route)
+        stalled_here = stalled & terminal3
+        if stalled_here:
+            stalled_by_route.setdefault(route, set()).update(stalled_here)
+    return {route: (set(problem.paths[route]['terminal'][-2:])
+                    if route in goal_routes else set(stalled_by_route[route]))
+            for route in goal_routes | set(stalled_by_route)}
+
+
+def required_normal_fire_routes(problem, blockers):
+    return set(required_normal_fire_targets(problem, blockers))
 
 
 def matrix_contact_damage(problem, profile, point, facing, route, enemy_id):
@@ -125,12 +155,14 @@ def _can_hit_route(profile, path, *, normal_only=False):
     return bool(behavior.get('normal_attack', True)) if normal_only else True
 
 
-def normal_fire_deficits(problem, selected, fire_routes):
+def normal_fire_deficits(problem, selected, fire_routes, *, targets=None):
     """Independent geometric cover plus a finite-contact floor for matrix leaks."""
     deficits = {}
     for route in sorted(fire_routes):
+        target_cells = (targets[route] if targets is not None and route in targets
+                        else set(problem.paths[route]['terminal'][-2:]))
         cover = any(_can_hit_route(p, problem.paths[route], normal_only=True)
-                    and _footprint(p, cell, direction) & set(problem.paths[route]['terminal'][-2:])
+                    and _footprint(p, cell, direction) & target_cells
                     for p, cell, direction in selected)
         matrices = {s['enemy_id'] for s in problem.spawns if s['route_index'] == route
                     and problem.mechanics[s['enemy_id']].get('kind') == 'matrix'}
@@ -191,8 +223,9 @@ def assess_formation(problem, formation):
             _require(not need['required'] or item.point in heal, 'Blocker lacks normal healing coverage')
         elif item.role == 'damage':
             _require(item.point in heal, 'Damage placement lacks normal healing coverage')
-    fire_routes = required_normal_fire_routes(problem, [
+    fire_targets = required_normal_fire_targets(problem, [
         (p, item.point) for p, item in selected if item.role == 'blocker'])
+    fire_routes = set(fire_targets)
     for spawn in problem.spawns:
         route = problem.paths[spawn['route_index']]
         if problem.mechanics[spawn['enemy_id']].get('block_cost', 1) > 0:
@@ -200,10 +233,11 @@ def assess_formation(problem, formation):
                          for _, item in selected), 'Blockable final approach lacks a blocker')
         if spawn['route_index'] in fire_routes:
             _require(any(item.role == 'damage' and _can_hit_route(p, route, normal_only=True)
-                         and _footprint(p, item.point, item.facing) & set(route['terminal'][-2:])
+                         and _footprint(p, item.point, item.facing) & fire_targets[spawn['route_index']]
                          for p, item in selected), 'Exposed final approach lacks independent normal DPS')
     deficits = normal_fire_deficits(problem, [
-        (p, item.point, item.facing) for p, item in selected if item.role == 'damage'], fire_routes)
+        (p, item.point, item.facing) for p, item in selected if item.role == 'damage'],
+        fire_routes, targets=fire_targets)
     _require(not deficits, 'Exposed matrix stream lacks finite-contact normal damage: ' + str(deficits))
     rates, controls = {}, {}
     for r, path in sorted(problem.paths.items()):
@@ -377,8 +411,9 @@ def terminal_formation(problem, decisions):
                     and p['row']['behavior']['damage_type'] not in ('healing',)
                     and p['row']['behavior']['mode'] != 'cost']
     damage_pool = ranged + melee_damage
-    fire_routes = required_normal_fire_routes(problem, [
+    fire_targets = required_normal_fire_targets(problem, [
         (x['profile'], x['point']) for x in selected if x['role'] == 'blocker'])
+    fire_routes = set(fire_targets)
     # The opening DP unit can retire after paying for the main formation. Its
     # deployment slot must not permanently displace a required damage unit.
     remaining = capacity - len(selected)
@@ -413,7 +448,7 @@ def terminal_formation(problem, decisions):
         for r in fire_routes:
             if not _can_hit_route(p, paths[r], normal_only=True):
                 continue
-            if not cover & set(paths[r]['terminal'][-2:]):
+            if not cover & fire_targets[r]:
                 continue
             potential = min((min(1, matrix_contact_damage(problem, p, cell, direction, r, eid)
                                 / problem.enemy_attributes[eid]['maxHp'])
@@ -472,7 +507,8 @@ def terminal_formation(problem, decisions):
     # Complete required normal fire before maximizing marginal damage scores.
     for _ in range(damage_slots):
         deficits = normal_fire_deficits(problem, [
-            (x['profile'], x['point'], x['facing']) for x in selected if x['role'] == 'damage'], fire_routes)
+            (x['profile'], x['point'], x['facing']) for x in selected if x['role'] == 'damage'],
+            fire_routes, targets=fire_targets)
         def fire_priority(p, cell, direction):
             value = 0
             for r, need in deficits.items():
@@ -481,7 +517,7 @@ def terminal_formation(problem, decisions):
                     value += weights[r] * min(min(1, matrix_contact_damage(
                         problem, p, cell, direction, r, eid) / amount) for eid, amount in missing.items())
                 elif (need['coverage_missing'] and _can_hit_route(p, paths[r], normal_only=True)
-                      and _footprint(p, cell, direction) & set(paths[r]['terminal'][-2:])):
+                      and _footprint(p, cell, direction) & fire_targets[r]):
                     value += weights[r]
             return value
         profile, cell, direction = best(damage_pool, lambda p, cell, direction:
@@ -504,13 +540,14 @@ def terminal_formation(problem, decisions):
     missing = []
     for r in sorted(fire_routes):
         route = paths[r]
-        if not any(_footprint(x['profile'], x['point'], x['facing']) & set(route['terminal'][-2:])
+        if not any(_footprint(x['profile'], x['point'], x['facing']) & fire_targets[r]
                    for x in selected if x['role'] == 'damage'
                    and _can_hit_route(x['profile'], route, normal_only=True)):
             missing.append(r)
     _require(not missing, 'Exposed final approaches lack independent normal DPS: ' + str(missing))
     _require(not normal_fire_deficits(problem, [
-        (x['profile'], x['point'], x['facing']) for x in selected if x['role'] == 'damage'], fire_routes),
+        (x['profile'], x['point'], x['facing']) for x in selected if x['role'] == 'damage'],
+        fire_routes, targets=fire_targets),
         'Exposed matrix streams lack finite-contact normal damage')
 
     indices = {id(p): i for i, p in enumerate(profiles)}

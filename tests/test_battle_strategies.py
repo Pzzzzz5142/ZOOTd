@@ -174,6 +174,36 @@ class StrategyTests(unittest.TestCase):
         metrics, _ = assess_formation(problem, formation((0, 0)))
         self.assertEqual(metrics['required_normal_fire_routes'], [])
 
+    def test_stalled_or_healing_blocker_requires_independent_normal_fire_on_blocking_tile(self):
+        problem = self.prepare()
+        # Blocker at terminal[-3] = (2, 1); terminal[-2:] is {(3, 1), (4, 1)}.
+        problem.paths[0]['terminal'] = [(1, 1), (2, 1), (3, 1), (4, 1)]
+        problem.paths[0]['cells'].update({(2, 1), (3, 1), (4, 1)})
+        problem.profiles[-1]['normal_offsets'] = [[x, y] for x in range(-6, 7)
+                                                 for y in range(-3, 4)]
+        problem.profiles[1]['normal_offsets'] = [[0, 0], [0, 1], [1, 1]]
+        problem.profiles[1]['skill_offsets'] = problem.profiles[1]['normal_offsets']
+        problem.profiles[0]['row']['matchups'][0]['duel']['kill_time'] = None
+
+        def formation(caster_cell):
+            return Formation((Placement(0, (2, 1), 'Right', 'blocker'),
+                              Placement(1, caster_cell, 'Right', 'damage'),
+                              Placement(2, (5, 2), 'Right', 'healer')))
+
+        # Covering only terminal[-2:] = (3, 1)/(4, 1) behind the stalled blocker is rejected.
+        with self.assertRaisesRegex(BattleSolverError, 'independent normal DPS'):
+            assess_formation(problem, formation((3, 0)))
+        # Covering the stalled blocking tile (2, 1) itself is admitted.
+        metrics, _ = assess_formation(problem, formation((2, 0)))
+        self.assertEqual(metrics['required_normal_fire_routes'], [0])
+        # Healing-mode blocker without attack matchups also requires independent fire.
+        problem.profiles[0]['row']['matchups'] = []
+        problem.profiles[0]['row']['behavior']['damage_type'] = 'healing'
+        with self.assertRaisesRegex(BattleSolverError, 'independent normal DPS'):
+            assess_formation(problem, formation((3, 0)))
+        metrics, _ = assess_formation(problem, formation((2, 0)))
+        self.assertEqual(metrics['required_normal_fire_routes'], [0])
+
     def test_comparison_deduplicates_identical_outputs_without_deleting_evidence(self):
         result = self.compare(max_candidates=1)
         rows = result['comparison']['results']
