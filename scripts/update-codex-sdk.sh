@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 venv_dir="${project_root}/.venv"
+export PATH="${HOME}/.local/bin:${PATH}"
 mkdir -p -- "${project_root}/var/run"
 exec 9>"${project_root}/var/run/zootd.lock"
 exec 8>"${project_root}/var/run/codex-sdk.lock"
@@ -11,13 +12,16 @@ if ! flock -n 9 || ! flock -n 8; then
     exit 0
 fi
 
-if [[ ! -x "${venv_dir}/bin/python" ]]; then
-    python3 -m venv "${venv_dir}"
-fi
-"${venv_dir}/bin/python" -m pip install --upgrade \
-    --disable-pip-version-check --no-input --timeout 30 --retries 2 \
-    --requirement "${project_root}/requirements.txt"
-"${venv_dir}/bin/python" -m pip check
+command -v uv >/dev/null 2>&1 || {
+    printf 'Required command not found: uv\n' >&2
+    exit 1
+}
+
+UV_HTTP_TIMEOUT=30 uv sync \
+    --project "${project_root}" \
+    --upgrade \
+    --no-python-downloads
+uv pip check --python "${venv_dir}/bin/python"
 "${venv_dir}/bin/python" - <<'PY'
 import importlib.metadata
 import subprocess

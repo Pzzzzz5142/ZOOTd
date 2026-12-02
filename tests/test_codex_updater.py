@@ -1,4 +1,5 @@
 import fcntl
+import os
 import shutil
 import subprocess
 import tempfile
@@ -26,19 +27,22 @@ class CodexUpdaterTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("skipping", result.stdout)
                 self.assertFalse((root / ".venv").exists())
+                self.assertFalse((root / "uv.lock").exists())
 
     def test_failed_install_does_not_report_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "scripts").mkdir()
-            (root / ".venv/bin").mkdir(parents=True)
+            stub_bin = root / "stub-bin"
+            stub_bin.mkdir()
             script = root / "scripts/update-codex-sdk.sh"
             shutil.copy2(ROOT / "scripts/update-codex-sdk.sh", script)
-            python = root / ".venv/bin/python"
-            python.write_text("#!/bin/sh\nexit 23\n")
-            python.chmod(0o755)
+            uv = stub_bin / "uv"
+            uv.write_text("#!/bin/sh\nexit 23\n")
+            uv.chmod(0o755)
+            env = dict(os.environ, PATH=f"{stub_bin}:{os.environ.get('PATH', '')}")
             result = subprocess.run(
-                [str(script)], capture_output=True, text=True, timeout=5
+                [str(script)], capture_output=True, text=True, env=env, timeout=5
             )
             self.assertEqual(result.returncode, 23)
             self.assertNotIn("openai-codex SDK", result.stdout)

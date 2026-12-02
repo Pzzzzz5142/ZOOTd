@@ -17,7 +17,7 @@ sudo loginctl enable-linger "$USER"
 ./bin/zootd-planner sync
 ```
 
-`bootstrap.sh` 安装项目本地的 maa-cli，并在 `.venv/` 安装 `requirements.txt` 声明的官方 Python Codex SDK；SDK 包自带同版本 Codex runtime，不再依赖交互 shell 中的 `codex` 可执行文件。在 Arch 上脚本还会按需安装 `android-tools`、`gamescope` 和 `jq`。`install-network-fix.sh` 一次性写入 Docker 原生的 `ip-forward-no-drop` 配置，并把当前 `FORWARD` 策略切为 `ACCEPT`；它不会重启 Docker。已有 `/etc/docker/daemon.json` 若缺少该选项，脚本会拒绝覆盖；需保留现有字段、手动合并该选项并验证后再运行。以后 Docker 启动时不会再把转发默认策略改回 `DROP`，启动器本身只检查联网，不再动态提权改 iptables。这个 Docker 选项是宿主机级配置，适合当前单网卡的可信家庭 LAN；如果以后把机器用作多网卡/VPN 路由器，应重新审查全局转发策略。Waydroid 需先完成 `waydroid init`，并在其中安装、登录国服官服明日方舟。
+`bootstrap.sh` 安装项目本地的 maa-cli，并通过 `uv sync` 在 `.venv/` 安装 `pyproject.toml` 声明的官方 Python Codex SDK 与视觉依赖；SDK 包自带同版本 Codex runtime，不再依赖交互 shell 中的 `codex` 可执行文件。在 Arch 上脚本还会按需安装 `android-tools`、`gamescope`、`jq` 和 `uv`。`install-network-fix.sh` 一次性写入 Docker 原生的 `ip-forward-no-drop` 配置，并把当前 `FORWARD` 策略切为 `ACCEPT`；它不会重启 Docker。已有 `/etc/docker/daemon.json` 若缺少该选项，脚本会拒绝覆盖；需保留现有字段、手动合并该选项并验证后再运行。以后 Docker 启动时不会再把转发默认策略改回 `DROP`，启动器本身只检查联网，不再动态提权改 iptables。这个 Docker 选项是宿主机级配置，适合当前单网卡的可信家庭 LAN；如果以后把机器用作多网卡/VPN 路由器，应重新审查全局转发策略。Waydroid 需先完成 `waydroid init`，并在其中安装、登录国服官服明日方舟。
 
 `doctor` 只检查依赖、无人登录条件和已提升 runtime 的 generation receipt，不再重复启动 7 个 MaaCore dry-run。所有 Core/资源/任务兼容 dry-run 只属于 `install-core`/每日 05:30 的隔离更新事务。
 
@@ -373,7 +373,7 @@ query 输出轻量候选 JSON（ID、标题、干员、分组、练度要求、�
 
 ### 单次 Copilot 通关实验（Phase 3）
 
-`copilot-run` 的父进程优先使用可执行的项目 `.venv/bin/python`，worker 固定复用父进程的 `sys.executable`，不读取仅属于 Codex adapter 的 `MAA_CODEX_SDK_PYTHON`。项目环境缺失时可使用 PATH 中的 `python3`，但所选环境必须能实际导入 `cv2`、`numpy` 和 `rapidocr_onnxruntime`；依赖检查在与项目环境更新器共用的设备锁内执行；缺依赖或二进制导入失败会在 Box 同步、理智预留及任何设备操作之前以 `python_environment` 失败，并提示通过 `./scripts/bootstrap.sh` 修复项目环境。已存在但依赖损坏的项目环境不会静默换用另一个解释器。正常通关与漏怪弃战证明在同一环境读取；结果记录 `python_environment` 中的解释器和依赖名称。视觉依赖由 `requirements.txt` 声明并随 bootstrap 的项目环境安装，不向系统 Python 临时安装。
+`copilot-run` 的父进程优先使用可执行的项目 `.venv/bin/python`，worker 固定复用父进程的 `sys.executable`，不读取仅属于 Codex adapter 的 `MAA_CODEX_SDK_PYTHON`。项目环境缺失时可使用 PATH 中的 `python3`，但所选环境必须能实际导入 `cv2`、`numpy` 和 `rapidocr_onnxruntime`；依赖检查在与项目环境更新器共用的设备锁内执行；缺依赖或二进制导入失败会在 Box 同步、理智预留及任何设备操作之前以 `python_environment` 失败，并提示通过 `./scripts/bootstrap.sh` 修复项目环境。已存在但依赖损坏的项目环境不会静默换用另一个解释器。正常通关与漏怪弃战证明在同一环境读取；结果记录 `python_environment` 中的解释器和依赖名称。视觉依赖由 `pyproject.toml` 声明并随 bootstrap 通过 `uv` 安装到项目环境，不向系统 Python 临时安装。
 
 ```bash
 # 禁止借干员（默认配置）
@@ -430,7 +430,7 @@ PRTS 同一列表中的双模式作业可能使用突袭 Tile ID。仅在游戏�
 ./bin/zootd navigate MN-EX-7
 ```
 
-`navigate` 与托管、更新、Copilot 共用设备锁。每次计划、任务 overlay、回调和结果保存在 `var/state/navigation/<run>/`；零战斗模式屏蔽开始战斗和用药入口。导航必须收到本次目标关卡详情页的精确 OCR、同一 Custom 链完成及最终任务列表证据，扫描结束或地图前缀不算成功。作业执行复用相同导航，在进入战斗前完成目标核对。地图回退复用已安装上游模板约定、白字 HSV OCR 和深色字分支；每幅图最多两次 OCR，最多 6 次地图滑动，连续两次画面近乎不变会提前停止。`map-vision-<序号>/` 保存截图、预处理图、OCR 结果、命中分支、扫描耗时和失败原因；这些记录用于实机验收，不代表所有关卡已验证。Python 依赖见 `requirements.txt`，worker 使用项目 `.venv`。特殊活动的首次进入费用可能与 `apCost` 不同，预算采用游戏数据中的较高费用。
+`navigate` 与托管、更新、Copilot 共用设备锁。每次计划、任务 overlay、回调和结果保存在 `var/state/navigation/<run>/`；零战斗模式屏蔽开始战斗和用药入口。导航必须收到本次目标关卡详情页的精确 OCR、同一 Custom 链完成及最终任务列表证据，扫描结束或地图前缀不算成功。作业执行复用相同导航，在进入战斗前完成目标核对。地图回退复用已安装上游模板约定、白字 HSV OCR 和深色字分支；每幅图最多两次 OCR，最多 6 次地图滑动，连续两次画面近乎不变会提前停止。`map-vision-<序号>/` 保存截图、预处理图、OCR 结果、命中分支、扫描耗时和失败原因；这些记录用于实机验收，不代表所有关卡已验证。Python 依赖见 `pyproject.toml`（由 `uv` 管理），worker 使用项目 `.venv`。特殊活动的首次进入费用可能与 `apCost` 不同，预算采用游戏数据中的较高费用。
 
 元数据可覆盖新关卡，页面识别仍受游戏布局、活动解锁及分区可达性影响；有界扫描无法确认目标时停止并保留失败证据，不声称已经到达。活动元数据提供的前置解锁提示会沿前置链收集；页面识别到这些提示时明确返回 `stage_locked`。每次设备运行保留最后截图 `navigation-final.png`（私有运行目录），便于区分入口、分区、锁定和 OCR 问题。
 

@@ -1,6 +1,7 @@
 # Project-local binaries and mutable MAA data.
 /.local/
 /.venv/
+/uv.lock
 /var/
 
 # Local overrides and editor noise.

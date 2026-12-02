@@ -503,9 +503,12 @@ class HighLevelRequirementTests(unittest.TestCase):
         self.assertNotIn("subprocess", sdk)
         self.assertIn("ephemeral=False", recovery_adapter)
         self.assertFalse((ROOT / "maa_planner/codex_exec.py").exists())
-        requirements = set((ROOT / "requirements.txt").read_text().splitlines())
+        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        dependencies = set(pyproject["project"]["dependencies"])
         self.assertTrue({"openai-codex", "numpy", "opencv-python",
-                         "rapidocr-onnxruntime==1.2.3"}.issubset(requirements))
+                         "rapidocr-onnxruntime==1.2.3"}.issubset(dependencies))
+        self.assertFalse(pyproject["tool"]["uv"]["package"])
+        self.assertFalse((ROOT / "requirements.txt").exists())
         for adapter_name in (
             "zootd-codex-advisor",
             "zootd-codex-supervisor",

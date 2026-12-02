@@ -24,13 +24,14 @@ missing_packages=()
 command -v adb >/dev/null 2>&1 || missing_packages+=(android-tools)
 command -v gamescope >/dev/null 2>&1 || missing_packages+=(gamescope)
 command -v jq >/dev/null 2>&1 || missing_packages+=(jq)
+command -v uv >/dev/null 2>&1 || missing_packages+=(uv)
 
 if (( ${#missing_packages[@]} > 0 )); then
     if command -v pacman >/dev/null 2>&1; then
         printf 'Installing runtime dependencies with pacman: %s\n' "${missing_packages[*]}"
         sudo pacman -S --needed "${missing_packages[@]}"
     else
-        printf 'Missing runtime commands; install adb, gamescope and jq first.\n' >&2
+        printf 'Missing runtime commands; install adb, gamescope, jq and uv first.\n' >&2
         exit 1
     fi
 fi
@@ -43,6 +44,7 @@ require_command() {
 }
 
 require_command python3
+require_command uv
 
 if [[ -x "${install_dir}/maa" ]] && [[ "$("${install_dir}/maa" --version)" == "maa ${version}" ]]; then
     printf 'maa-cli %s is already installed.\n' "${version}"
