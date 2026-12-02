@@ -371,6 +371,13 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(tasks['ZootdZoneSettle']['action'], 'DoNothing')
         self.assertEqual(tasks['ZootdZoneSettle']['postDelay'], 1500)
         self.assertEqual(tasks['ZootdZoneSettle']['next'], ['ZootdZone'])
+        self.assertIn('ZootdZoneRetry', tasks['ZootdZone']['next'])
+        self.assertEqual(tasks['ZootdZoneRetry']['maxTimes'], 1)
+        self.assertEqual(tasks['ZootdZoneRetry']['postDelay'], 2500)
+        self.assertNotIn('rectMove', tasks['ZootdZoneRetry'])
+        self.assertNotIn('ZootdZoneRetry', tasks['ZootdZoneRetry']['next'])
+        long_zone = navigation_tasks(dict(route, zone_names=['美梦时间']))
+        self.assertEqual(long_zone['ZootdZoneRetry']['rectMove'], [20, 0, 40, 24])
 
     def test_encrypted_zero_cost_entrance_collects_conditions_without_stage_proof(self):
         route = self.catalog().route('NL-9')

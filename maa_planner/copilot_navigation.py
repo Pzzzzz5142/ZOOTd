@@ -183,6 +183,19 @@ def navigation_tasks(route: dict) -> dict:
         tasks['ZootdZoneSettle'] = {**settle, 'action': 'DoNothing', 'postDelay': 1500,
                                     'next': ['ZootdZone'], 'maxTimes': 1,
                                     'exceededNext': ['ZootdZone']}
+        retry_next = list(tasks['ZootdZone']['next'])
+        retry_task = {**tasks['ZootdZone'], 'next': retry_next, 'maxTimes': 1,
+                      'exceededNext': list(retry_next)}
+        if (retry_task.get('action') == 'ClickSelf' and route.get('zone_names')
+                and all(len(name) >= 3 for name in route['zone_names'])):
+            # Shift inward away from decorative OCR edges if the first random ClickSelf misses.
+            retry_task['rectMove'] = [20, 0, 40, 24]
+        tasks['ZootdZoneRetry'] = retry_task
+        zone_next = tasks['ZootdZone']['next']
+        if 'ZootdMapReady' in zone_next:
+            zone_next.insert(zone_next.index('ZootdMapReady'), 'ZootdZoneRetry')
+        else:
+            zone_next.append('ZootdZoneRetry')
         enter_next = ['ZootdZoneSettle' if n == 'ZootdZone' else n for n in find]
         tasks['ZootdActivityEnter'] = {**ocr(['进入活动', '前往活动', '进入作战'], enter_next),
                                       'maxTimes': 2, 'exceededNext': []}
