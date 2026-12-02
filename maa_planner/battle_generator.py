@@ -18,7 +18,8 @@ from .battle_search import (SearchProblem, _can_hit_route, _footprint, assess_fo
                             blocker_healing_need, opening_spawn_eta, passive_dp_budget)
 from .battle_strategies import SearchBudget, get_strategy, run_search
 
-GENERATOR_VERSION = 9
+GENERATOR_VERSION = 10
+MODELED_TILE_EFFECTS = ('tile_act56side_dream_road', 'tile_act56side_dream_wall')
 
 
 def _fragment_starts(graph):
@@ -257,10 +258,20 @@ def _profiles(graph, box, catalog, chars, skills, ranges, equipment, metadata, h
             try:
                 row = evaluate_plan(graph, content, box, catalog, chars, skills, ranges,
                     horizon=horizon, equipment=equipment, equip_metadata=metadata, effect_rules=effect_rules)['operators'][0]
+                tile_rows = {}
+                for tk in MODELED_TILE_EFFECTS:
+                    rep = next((p for p in legal if tiles[p]['tile_key'] == tk), None)
+                    if rep is None or rep == position:
+                        continue
+                    tile_content = {'opers': [oper], 'actions': [dict(type='Deploy', name=char['name'],
+                                    location=list(rep), direction='Right')]}
+                    tile_rows[tk] = evaluate_plan(graph, tile_content, box, catalog, chars, skills, ranges,
+                        horizon=horizon, equipment=equipment, equip_metadata=metadata,
+                        effect_rules=effect_rules)['operators'][0]
             except BattleSolverError as exc:
                 excluded.append({'name': char['name'], 'skill': slot, 'reason': str(exc)})
                 continue
-            result.append({'oper': oper, 'row': row, 'position_type': char['position'],
+            result.append({'oper': oper, 'row': row, 'tile_rows': tile_rows, 'position_type': char['position'],
                 'cost': row['attributes']['cost'][1],
                 'normal_offsets': [[x-position[0], y-position[1]] for x, y in row['range_tiles']],
                 'skill_offsets': [[x-position[0], y-position[1]] for x, y in row['skill_range_tiles']]})
