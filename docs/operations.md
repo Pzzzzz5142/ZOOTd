@@ -184,7 +184,7 @@ Core 和资源按完整代际验证、原子提升或回滚，详见[运行时�
 - `var/state/host/*-pre-daily-depot.log`：06:00 在 daily 前取得、同时用于无人机和材料规划的每日 Depot 日志；18:00 复用其快照。
 - `var/state/host/*-e2e-award.log`：只领取普通任务奖励的轻量 E2E 探针日志；必须仅含 `Award Completed` 与总链完成证明。
 - `var/state/host/*-award-final.log`：正式 service 最后的同一 Award-only 任务日志，同样禁止出现基建、公招、商店、邮件或战斗任务。
-- `var/state/host/*-depot.log`：仅在非晚间槽且前置 Depot 尚未尝试时由材料规划补取的库存日志；`*-proxy-preflight-<stage>.log`、`*-annihilation-*.log`、`*-farm-<stage>.log`、`*-daily.log` 分别记录单进程客户端代理 preflight、剿灭、各候选刷图和日常执行。
+- `var/state/host/*-depot.log`：仅在非晚间槽且前置 Depot 尚未尝试时由材料规划补取的库存日志；`*-navigation-<stage>.json` 及相邻的 `.work/` 保存导航来源、代理预检结果、截图和回调。`*-annihilation-*.log`、`*-farm-<stage>.log`、`*-daily.log` 分别记录剿灭、各候选刷图和日常执行。
 - `var/state/debug/asst.log`：用于验证本次三星完成的 MaaCore 核心日志。
 
 安全拒绝是正常业务结果，因此 `plan` 写入 `NOOP` 时通常仍退出 0；调用方必须读取 JSON 的 `decision` 和 `reason`。`sync`、`validate-config` 等操作失败才使用非零退出码。
@@ -390,7 +390,7 @@ query 输出轻量候选 JSON（ID、标题、干员、分组、练度要求、�
 
 `copilot-run` 默认开启“补充信赖位”，通过原生 Copilot 自动编队参数 `add_trust=true` 请求补齐空闲自有槽位；未启用演习门槛的作业适用；普通本地作业的三次演习门槛固定关闭补位。Core 先选定作业所需干员并检查缺失，再按信赖升序补位，保持已匹配的干员、技能和练度要求；编队已满时无需补充。这是执行参数，不写入作业 JSON，也不调整 daily 编队或基建策略。需要保持作业的精简阵容时加 `--no-add-trust`。本轮 `authorization.add_trust` 和各尝试 `params.json` 记录所选开关，不证明实际补入数量；通关仍须满足原有新鲜证据检查。参数与补位流程依据 [Core v6.18.0 接口](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.18.0/src/MaaCore/Task/Interface/CopilotTask.cpp)及[原生编队实现](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.18.0/src/MaaCore/Task/Miscellaneous/BattleFormationTask.cpp)，升级改变参数或补位语义时需复核该边界。
 
-导航不再读取逐关白名单。游戏关卡、分区、活动及常驻活动数据从同一上游 Git revision 获取，保存到 `var/cache/copilot-navigation/catalog.json`，缓存最多使用 6 小时；过期刷新失败则停止，不回退到旧活动窗口。关卡代码支持大小写、空格和连字符的无歧义别名，例如 `nl 9`、`ds1`、`mn ex 7`。普通难度与突袭身份分开；`--raid` 要求游戏数据确有 `FOUR_STAR` 关卡及匹配的普通版本，仅有 EX 编号或手写 `#f#` 不构成授权。使用相同 code 或普通 stageId 选关时，程序按参数解析到对应难度；未加 `--raid` 时拒绝突袭 stageId。当前扩展不涵盖独立的 `TOUGH` 磨难环境。当期活动和分区必须处于开放窗口；常驻活动从其自己的分区数据生成路线，EX 不沿用普通区。`stages.json` 只用于兼容现有刷图身份，不再决定关卡是否存在；执行作业仍要求安装的 Tile 地图与所选难度身份一致。
+导航不再读取逐关白名单。游戏关卡、分区、活动及常驻活动数据从同一上游 Git revision 获取，保存到 `var/cache/copilot-navigation/catalog.json`，缓存有效期为 6 小时。到期后在线核对上游 revision。同一 revision 复用哈希验证通过的表，revision 变更或显式指定 `--refresh` 时重新获取各表。刷新失败会停止本次目录解析。关卡代码支持大小写、空格和连字符的无歧义别名，例如 `nl 9`、`ds1`、`mn ex 7`。普通难度与突袭身份分开；`--raid` 要求游戏数据确有 `FOUR_STAR` 关卡及匹配的普通版本，仅有 EX 编号或手写 `#f#` 不构成授权。使用相同 code 或普通 stageId 选关时，程序按参数解析到对应难度；未加 `--raid` 时拒绝突袭 stageId。当前扩展不涵盖独立的 `TOUGH` 磨难环境。当期活动和分区必须处于开放窗口；常驻活动从其自己的分区数据生成路线，EX 不沿用普通区。`stages.json` 只用于兼容现有刷图身份，不再决定关卡是否存在；执行作业仍要求安装的 Tile 地图与所选难度身份一致。
 
 候选按 [MAA 作业协议](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/dev/docs/zh-cn/protocol/copilot-schema.md) 的 `difficulty` 过滤：普通模式保留未声明、0、1、3，突袭只接受明确声明 2 或 3 的作业，下载后再次核对。PRTS 查询仍使用普通关卡搜索 ID，原作业保留不变；执行副本绑定所选难度的精确 Tile stageId，MAA 参数的 `is_raid` 与本轮授权一致。普通模式会在存在突袭版本的关卡详情页确认/切回普通，避免沿用上次突袭状态。
 
@@ -430,7 +430,7 @@ PRTS 同一列表中的双模式作业可能使用突袭 Tile ID。仅在游戏�
 ./bin/zootd navigate MN-EX-7
 ```
 
-`navigate` 与托管、更新、Copilot 共用设备锁。每次计划、任务 overlay、回调和结果保存在 `var/state/navigation/<run>/`；零战斗模式屏蔽开始战斗和用药入口。导航必须收到本次目标关卡详情页的精确 OCR、同一 Custom 链完成及最终任务列表证据，扫描结束或地图前缀不算成功。作业执行复用相同导航，在进入战斗前完成目标核对。地图回退复用已安装上游模板约定、白字 HSV OCR 和深色字分支；每幅图最多两次 OCR，最多 6 次地图滑动，连续两次画面近乎不变会提前停止。`map-vision-<序号>/` 保存截图、预处理图、OCR 结果、命中分支、扫描耗时和失败原因；这些记录用于实机验收，不代表所有关卡已验证。Python 依赖见 `pyproject.toml`（由 `uv` 管理），worker 使用项目 `.venv`。特殊活动的首次进入费用可能与 `apCost` 不同，预算采用游戏数据中的较高费用。
+`navigate` 与托管、更新、Copilot 共用设备锁。结果的 `navigation.provider` 为 `maa` 或 `custom`。可运行 `./bin/zootd navigate DS-7 --check-proxy` 在详情页额外检查已保存代理，全程零战斗。每次计划、任务 overlay、回调和结果保存在 `var/state/navigation/<run>/`；零战斗模式屏蔽开始战斗和用药入口。导航必须收到本次目标关卡详情页的精确 OCR、同一 Custom 链完成及最终任务列表证据，扫描结束或地图前缀不算成功。作业执行复用相同导航，在进入战斗前完成目标核对。地图回退复用已安装上游模板约定、白字 HSV OCR 和深色字分支；每幅图最多两次 OCR，最多 6 次地图滑动，连续两次画面近乎不变会提前停止。`map-vision-<序号>/` 保存截图、预处理图、OCR 结果、命中分支、扫描耗时和失败原因；这些记录用于实机验收，不代表所有关卡已验证。Python 依赖见 `pyproject.toml`（由 `uv` 管理），worker 使用项目 `.venv`。特殊活动的首次进入费用可能与 `apCost` 不同，预算采用游戏数据中的较高费用。
 
 元数据可覆盖新关卡，页面识别仍受游戏布局、活动解锁及分区可达性影响；有界扫描无法确认目标时停止并保留失败证据，不声称已经到达。活动元数据提供的前置解锁提示会沿前置链收集；页面识别到这些提示时明确返回 `stage_locked`。每次设备运行保留最后截图 `navigation-final.png`（私有运行目录），便于区分入口、分区、锁定和 OCR 问题。
 

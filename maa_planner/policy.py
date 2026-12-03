@@ -54,6 +54,7 @@ def _execution_candidate(
         "stage_code": candidate.stage_code,
         "item_id": candidate.item_id,
         "activity_instance": candidate.activity_instance,
+        "navigation": candidate.navigation,
         "drop_goal": drop_goal,
         "series": series,
         "times_per_transaction": 2147483647,
@@ -77,6 +78,7 @@ def select_farming_plan(
     verified_stages: set[tuple[str, str]],
     quarantined_stages: set[tuple[str, str]],
     navigation_stages: set[str],
+    custom_navigation: Mapping[tuple[str, str], str] | None = None,
     end_safety_margin: timedelta,
     when_satisfied: str,
     configured_series: int,
@@ -152,8 +154,12 @@ def select_farming_plan(
             if not re.fullmatch(r"\d+", stage.item_id):
                 report.rejected_by.append("INVALID_ITEM_ID")
             capability_key = (activity.instance_id, stage.code)
-            if stage.code not in navigation_stages:
-                report.rejected_by.append("MAA_NAVIGATION_UNSUPPORTED")
+            if stage.code in navigation_stages:
+                report.navigation = {"provider": "maa"}
+            elif custom_navigation and capability_key in custom_navigation:
+                report.navigation = {"provider": "custom", "stage_id": custom_navigation[capability_key]}
+            else:
+                report.rejected_by.append("NO_NAVIGATION_ROUTE")
             if capability_key in quarantined_stages:
                 report.rejected_by.append("STAGE_QUARANTINED")
             # The game client is the ground truth for whether proxy play is

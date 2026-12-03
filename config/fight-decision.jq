@@ -17,6 +17,11 @@ and all(.evidence.execution_candidates[];
         and test("^[A-Za-z0-9][A-Za-z0-9@._-]{0,63}$"))
     and (.item_id | type == "string" and test("^[0-9]{1,20}$"))
     and (.activity_instance | type == "string" and test("^[0-9a-f]{24}$"))
+    and (if has("navigation") then
+        (.navigation == {"provider":"maa"} or
+         (.navigation | type == "object" and .provider == "custom"
+          and (.stage_id | type == "string" and test("^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$"))))
+        else true end)
     and .series == 0
     and .times_per_transaction == 2147483647
     and .medicine == 0
@@ -30,6 +35,7 @@ and all(.evidence.execution_candidates[];
         .stage_code == $execution.stage_code
         and .item_id == $execution.item_id
         and .activity_instance == $execution.activity_instance
+        and .navigation == $execution.navigation
         and .eligible == true
         and .rejected_by == []))
 and .selected_stage == .evidence.execution_candidates[0].stage_code

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import json
 import subprocess
 import time
 import urllib.error
@@ -14,6 +15,7 @@ from .util import atomic_write_json, canonical_json, sha256_bytes
 TABLES = ('stage_table', 'zone_table', 'activity_table', 'retro_table')
 REPOSITORY = 'Kengxxiao/ArknightsGameData'
 MAX_AGE = 6 * 3600
+RESOURCE_LAYERS = ('var/data', 'var/data/MaaResource', 'var/data/cache')
 REVISION_URL = f'https://api.github.com/repos/{REPOSITORY}/commits/master'
 
 
@@ -53,22 +55,34 @@ def _request(url):
     return decode(raw)
 
 
-def load_tables(root: Path, *, refresh=False, now=None):
+def load_tables(root: Path, *, refresh=False, now=None, offline=False):
     now = time.time() if now is None else now
     cache = root / 'var/cache/copilot-navigation/catalog.json'
+    verified = None
     if cache.exists() and not refresh:
         try:
             saved = decode(cache.read_bytes())
-            if (saved['schema'] == 1 and 0 <= now - saved['fetched_at'] < MAX_AGE
+            if (saved['schema'] == 1 and now >= saved['fetched_at']
+                    and re.fullmatch('[0-9a-f]{40}', saved['revision'])
+                    and isinstance(saved['tables'], dict) and set(saved['tables']) == set(TABLES)
                     and saved['sha256'] == sha256_bytes(canonical_json(saved['tables']))):
-                return saved['tables'], {k: saved[k] for k in ('revision', 'fetched_at', 'sha256')}
+                verified = saved
+                if now - saved['fetched_at'] < MAX_AGE:
+                    return saved['tables'], {k: saved[k] for k in ('revision', 'fetched_at', 'sha256')}
         except (KeyError, TypeError, OSError, PrtsError):
             pass
+    if offline:
+        raise PrtsError('navigation_data', 'No fresh verified navigation catalog in cache.')
     revision = _request(REVISION_URL).get('sha')
     require(isinstance(revision, str) and re.fullmatch('[0-9a-f]{40}', revision),
             'Invalid game data revision.')
-    tables = {name: _request(f'https://raw.githubusercontent.com/{REPOSITORY}/{revision}/'
-                            f'zh_CN/gamedata/excel/{name}.json') for name in TABLES}
+    # These Git URLs address immutable content. Once the current upstream
+    # revision is confirmed, a verified copy need not download four tables.
+    if verified is not None and verified['revision'] == revision:
+        tables = verified['tables']
+    else:
+        tables = {name: _request(f'https://raw.githubusercontent.com/{REPOSITORY}/{revision}/'
+                                f'zh_CN/gamedata/excel/{name}.json') for name in TABLES}
     for name, data in tables.items():
         require(isinstance(data, dict), f'Invalid {name}.')
     evidence = {'revision': revision, 'fetched_at': now,
@@ -94,10 +108,27 @@ def activity_labels(name, all_names):
     return labels
 
 
+def native_navigation_stages(root: Path) -> set[str]:
+    """MaaCore merges task *names* recursively in each loaded resource/tasks layer.
+
+    In particular, current SideStory tasks can exist only in the sealed API
+    hot-update tasks/tasks.json. The drop catalog and Tile data are not tasks.
+    """
+    codes = set()
+    for layer in RESOURCE_LAYERS:
+        directory = root / layer / 'resource/tasks'
+        for path in directory.rglob('*.json'):
+            tasks = json.loads(path.read_bytes())
+            if not isinstance(tasks, dict):
+                raise ValueError(f'Invalid MAA task file: {path}')
+            codes.update(name for name in tasks if re.fullmatch(r'[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+', name))
+    return codes
+
+
 class NavigationCatalog(StageCatalog):
     """Playable identities scoped to one explicitly selected difficulty."""
 
-    def __init__(self, tables, installed, tiles, *, now=None, evidence=None, raid=False):
+    def __init__(self, tables, installed, tiles, *, now=None, evidence=None, raid=False, native_stages=()):
         now = time.time() if now is None else now
         self.raid = raid
         self.evidence = evidence or {}
@@ -214,7 +245,11 @@ class NavigationCatalog(StageCatalog):
                     previous = game['stages'].get(prerequisite, {})
                     to_visit.extend(c['stageId'] for c in previous.get('unlockCondition', [])
                                     if isinstance(c, dict) and text(c.get('stageId')))
+            # Bundled MAA SideStory tasks target the live terminal banner,
+            # not Archive, so retro routes stay on data-driven navigation
+            # even when a legacy stage task remains installed.
             self.routes[canonical] = {
+                'provider': 'maa' if route_kind != 'archive' and code in native_stages else 'custom',
                 'kind': route_kind, 'stage_id': canonical, 'battle_id': sid, 'code': code,
                 'activity': activity, 'activity_labels': activity_labels(activity, all_names),
                 'activity_id': instance, 'zone_id': zone_id,
@@ -265,13 +300,12 @@ class NavigationCatalog(StageCatalog):
         return self.resolve(value)
 
 
-def load_navigation(root: Path, *, refresh=False, raid=False):
-    tables, evidence = load_tables(root, refresh=refresh)
+def load_navigation(root: Path, *, refresh=False, raid=False, offline=False, now=None, native_stages=None):
+    tables, evidence = load_tables(root, refresh=refresh, offline=offline)
     # Match the isolated worker's AsstLoadResource order. New event maps may
     # exist only in the promoted MaaResource overlay, while stable Core's
     # bundled overview still predates the event.
-    resources = [root / directory / 'resource' for directory in
-                 ('var/data', 'var/data/MaaResource', 'var/data/cache')]
+    resources = [root / directory / 'resource' for directory in RESOURCE_LAYERS]
     selected = {}
     for relative in ('stages.json', 'Arknights-Tile-Pos/overview.json'):
         for resource in resources:
@@ -287,4 +321,7 @@ def load_navigation(root: Path, *, refresh=False, raid=False):
     evidence = {**evidence, 'installed_resources': {
         name: {'path': str(selected[name]), 'sha256': sha256_bytes(content)}
         for name, content in raw.items()}}
-    return NavigationCatalog(tables, installed, tiles, evidence=evidence, raid=raid)
+    if native_stages is None:
+        native_stages = native_navigation_stages(root)
+    return NavigationCatalog(tables, installed, tiles, now=now, evidence=evidence, raid=raid,
+                             native_stages=native_stages)

@@ -26,7 +26,7 @@ from maa_planner.capability import (
     extract_successful_fight,
     extract_unstable_fight,
 )
-from maa_planner.cli import _read_log_suffix
+from maa_planner.cli import _read_log_suffix, _should_run_advisor
 from maa_planner.codex_advisor import CodexAdvisorError, run_codex_advisor
 from maa_planner.codex_sdk import CodexSDKRequest
 from maa_planner.codex_supervisor import (
@@ -356,12 +356,9 @@ class HighLevelRequirementTests(unittest.TestCase):
         proxy_start = launcher.index("game_client_has_saved_proxy() {")
         proxy_end = launcher.index("\nrun_sanity_fight() {", proxy_start)
         proxy_function = launcher[proxy_start:proxy_end]
-        self.assertEqual(proxy_function.count('run proxy-preflight'), 1)
-        self.assertEqual(proxy_function.count('"${maa}"'), 1)
-        self.assertIn('render_runtime_task proxy-preflight "${stage_code}"', proxy_function)
-        self.assertIn('"${planner}" check-proxy', proxy_function)
-        self.assertIn('--user-resource', proxy_function)
-        self.assertNotIn("printf '%s\\n'", proxy_function)
+        self.assertIn('python3 -m maa_planner.farming_navigation', proxy_function)
+        self.assertIn('fresh_detail_and_saved_proxy', proxy_function)
+        self.assertNotIn('run sanity-fight', proxy_function)
 
         activity_start = launcher.index("run_planned_activity_candidates() {")
         activity_end = launcher.index(
@@ -389,7 +386,8 @@ class HighLevelRequirementTests(unittest.TestCase):
         final_fallback = launcher[final_fallback_start:final_fallback_end]
         self.assertIn('"${planner_helpers_ready}" == true', final_fallback)
         self.assertIn("farming_phase_result=degraded", final_fallback)
-        self.assertNotIn("farming_phase_result=policy-resolved", final_fallback)
+        self.assertIn('"${regular_fallback_outcome}" == no-navigation-route', final_fallback)
+        self.assertIn("farming_phase_outcome=no-client-authorized-fight", final_fallback)
 
         source_code = (ROOT / "maa_planner/sources.py").read_text()
         source_config = (ROOT / "maa_planner/config.py").read_text()
@@ -402,7 +400,7 @@ class HighLevelRequirementTests(unittest.TestCase):
         self.assertNotIn("startup Official", launcher)
 
         depot_start = launcher.index("scan_depot_inventory_once() {")
-        depot_end = launcher.index("\nproxy_preflight_log_is_complete() {", depot_start)
+        depot_end = launcher.index("\ngame_client_has_saved_proxy() {", depot_start)
         depot_function = launcher[depot_start:depot_end]
         self.assertEqual(
             depot_function.count('run depot --profile "${MAA_HOST_PROFILE}"'),
@@ -698,7 +696,7 @@ printf '%s:%s:%s:%s' "$drone_mode" "$inventory_snapshot_ready" "$depot_scan_outc
         ]
         scan = launcher[
             launcher.index("scan_depot_inventory_once() {"):
-            launcher.index("proxy_preflight_log_is_complete() {")
+            launcher.index("game_client_has_saved_proxy() {")
         ]
         for evening, cache_valid, scan_result, import_result, expected_scans, expected_outcome in (
             (True, True, 0, 0, 0, "reused"), (False, True, 0, 0, 0, "reused"),
@@ -905,7 +903,18 @@ printf '%s:%s' "$scans" "$depot_scan_outcome"
             select_plan(now=activity.end - timedelta(minutes=10)).decision,
             "NOOP",
         )
-        self.assertEqual(select_plan(navigation_stages=set()).decision, "NOOP")
+        missing = select_plan(navigation_stages=set())
+        self.assertEqual(missing.decision, "NOOP")
+        self.assertFalse(_should_run_advisor(missing))
+        self.assertTrue(all('NO_NAVIGATION_ROUTE' in c.rejected_by for c in missing.candidates))
+        custom = {(activity.instance_id, 'AT-6'): 'act99side_06'}
+        for native, provider in [(set(), 'custom'), ({'AT-6'}, 'maa')]:
+            routed = select_plan(navigation_stages=native, custom_navigation=custom).as_dict()
+            execution = routed['evidence']['execution_candidates'][0]
+            self.assertEqual(execution['navigation']['provider'], provider)
+            self.assertTrue(jq_accepts(ROOT / 'config/fight-decision.jq', routed))
+            execution['navigation'] = {'provider': 'custom', 'stage_id': 'wrong'}
+            self.assertFalse(jq_accepts(ROOT / 'config/fight-decision.jq', routed))
         self.assertEqual(
             select_plan(
                 inventory=InventorySnapshot(

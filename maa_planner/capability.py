@@ -709,6 +709,30 @@ def extract_unstable_fight(
     return None
 
 
+def fight_navigation_failed(log_text: str, stage: str) -> bool:
+    """A named Fight failed its panel handoff before battle on the same device."""
+    active = None
+    guard_error = False
+    for label, raw in _iter_log_records(log_text):
+        value = _chain_body(raw)
+        if value.get("taskchain") != "Fight":
+            continue
+        key = _execution_key(value)
+        if label == _CHAIN_START and isinstance(key[0], str) and key[0] and type(key[1]) is int:
+            active, guard_error = key, False
+        elif active is not None and key == active:
+            if label == "SubTaskError" and (value.get("first") in (["StageBegin"], [stage])
+                                            or value.get("subtask") == "StageNavigationTask"):
+                guard_error = True
+            elif value.get("first") == ["FightBegin"] or value.get("what") == "StageDrops":
+                guard_error = False
+            elif label in _CHAIN_FAILURES and guard_error:
+                return True
+            elif label in _CHAIN_COMPLETIONS:
+                active = None
+    return False
+
+
 def extract_fight_observations(
     log_text: str, expected_stage: str
 ) -> tuple[FightObservation, ...]:

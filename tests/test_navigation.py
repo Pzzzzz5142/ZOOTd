@@ -4,6 +4,8 @@ import tempfile
 import time
 from contextlib import ExitStack, contextmanager
 import unittest
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +16,10 @@ from maa_planner.copilot_navigation import navigation_tasks
 from maa_planner.navigation_catalog import NavigationCatalog, load_navigation, load_tables, MAX_AGE, activity_labels, title_text
 from maa_planner.prts import PrtsError
 from maa_planner.navigation_cli import navigate, navigation_complete
+from maa_planner.copilot_capability import proxy_check_outcome
+from maa_planner.farming_navigation import discover_routes, fight_panel_tasks, select_route
+from maa_planner.models import Activity, ActivityStage, StageEfficiency
+from maa_planner.navigation_catalog import native_navigation_stages
 
 
 def startup_transition_events(task='ReturnButton', *, task_id=2, process_id=0, first=None,
@@ -79,6 +85,98 @@ def pipeline_catalog(root, *, raid=False):
 
 
 class NavigationTests(unittest.TestCase):
+    def test_official_task_index_and_fallback_share_the_same_routes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for layer, name, code in [('var/data', 'tasks/tasks.json', '1-7'),
+                                      ('var/data/MaaResource', 'tasks/Stages/Supplies.json', 'AP-5'),
+                                      ('var/data/cache', 'tasks/tasks.json', 'DS-1')]:
+                path = root / layer / 'resource' / name
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({code: {'algorithm': 'JustReturn'}}))
+            native = native_navigation_stages(root)
+            self.assertEqual(native, {'1-7', 'AP-5', 'DS-1'})
+            catalog = NavigationCatalog(*fixture(), now=150, native_stages=native)
+            official = catalog.route('DS-1', require_tiles=True)
+            tasks = navigation_tasks(official)
+            self.assertEqual(tasks['ZootdNavigate']['sub'], ['DS-1'])
+            self.assertIn('ZootdStageConfirmed', tasks['ZootdNavigate']['next'])
+            self.assertNotIn('ZootdEntry', tasks)
+            self.assertEqual(catalog.route('XX-3')['provider'], 'custom')
+            with patch('maa_planner.farming_navigation.load_navigation') as custom:
+                self.assertEqual(select_route(root, 'DS-1', 'custom', 'act1dp_s01')['provider'], 'maa')
+                with self.assertRaisesRegex(PrtsError, 'disappeared'):
+                    select_route(root, 'XX-3', 'maa', '')
+                custom.assert_not_called()
+            start, now, end = [datetime.fromtimestamp(n, UTC) for n in (100, 150, 200)]
+            activity = Activity('Official', 'future', '全新活动', '', start, end, 'v6.0.0',
+                                (ActivityStage('XX-3', '1'),), 'hash')
+            efficiency = StageEfficiency('XX-3', 'future_03', '1', 18, 1, 18, 1, 100, 'hash')
+            with patch('maa_planner.farming_navigation.load_navigation', return_value=catalog) as load:
+                def routes(a, e):
+                    return discover_routes(root, [a], {'XX-3': e}, now, offline=True)[1]
+                self.assertEqual(routes(activity, efficiency), {(activity.instance_id, 'XX-3'): 'future_03'})
+                self.assertTrue(load.call_args.kwargs['offline'])
+                self.assertEqual(routes(replace(activity, name='其他活动'), efficiency), {})
+                self.assertEqual(routes(activity, replace(efficiency, stage_id='act1dp_s01')), {})
+                self.assertEqual(routes(replace(activity, end=now), efficiency), {})
+                self.assertEqual(select_route(root, 'XX-3', 'custom', 'future_03')['provider'], 'custom')
+                with self.assertRaises(PrtsError):
+                    select_route(root, 'DS-3', 'custom', 'future_03')
+            with patch('maa_planner.navigation_catalog._request') as network, self.assertRaises(PrtsError):
+                try:
+                    load_tables(root, offline=True)
+                finally:
+                    network.assert_not_called()
+
+    def test_archived_sidestory_ignores_legacy_live_banner_native_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for layer, name, code in [('var/data', 'tasks/tasks.json', '1-7'),
+                                      ('var/data', 'tasks/Stages/NL.json', 'NL-9'),
+                                      ('var/data/cache', 'tasks/tasks.json', 'DS-1')]:
+                path = root / layer / 'resource' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({code: {'algorithm': 'JustReturn'}}))
+            native = native_navigation_stages(root)
+            catalog = NavigationCatalog(*fixture(), now=150, native_stages=native)
+            archive = catalog.route('NL-9', require_tiles=True)
+            self.assertEqual((archive['kind'], archive['provider']), ('archive', 'custom'))
+            self.assertEqual(navigation_tasks(archive)['ZootdEntry']['baseTask'], 'StageTheme')
+            self.assertEqual(catalog.route('DS-1')['provider'], 'maa')
+            with patch('maa_planner.farming_navigation.load_navigation', return_value=catalog) as load:
+                auto_archive = select_route(root, 'NL-9', 'auto', '')
+                self.assertEqual((auto_archive['kind'], auto_archive['provider']), ('archive', 'custom'))
+                self.assertTrue(load.call_args.kwargs['offline'])
+                self.assertEqual(select_route(root, 'DS-1', 'auto', '')['provider'], 'maa')
+            with patch('maa_planner.navigation_catalog._request') as network:
+                self.assertEqual(select_route(root, '1-7', 'auto', ''), {'provider': 'maa', 'code': '1-7'})
+                network.assert_not_called()
+
+    def test_paid_panel_handoff_only_reads_target_and_proxy(self):
+        guards = fight_panel_tasks('XX-3')
+        self.assertEqual(set(guards), {'StageBegin', 'LastBattleStageName', 'XX-3'})
+        for node in guards.values():
+            self.assertTrue(node['fullMatch'])
+            self.assertEqual(node['baseTask'], 'ClickedCorrectStage')
+            self.assertEqual((node['text'], node['action'], node['sub'], node['next']),
+                             (['XX-3', 'XX3'], 'DoNothing', [], ['UsePrtsSuccessCheck']))
+
+    def test_checkbox_absence_is_distinct_from_broken_or_foreign_evidence(self):
+        def event(msg, **fields):
+            return {'message': msg, 'details': dict(uuid='device', taskchain='Custom', taskid=7, **fields)}
+        first = ['StageQueue@CheckPrts']
+        start = event(10001)
+        seen = event(20002, first=first, details={'task': 'UsePrtsSuccessCheck', 'action': 'DoNothing',
+                     'algorithm': 'MatchTemplate', 'result': {'template': 'UsePrtsSuccess.png'}})
+        end = [event(10002), event(3, finished_tasks=[7])]
+        self.assertEqual(proxy_check_outcome([start, seen, *end], 'device'), 'ready')
+        self.assertEqual(proxy_check_outcome([start, event(20000, first=first), event(10000)], 'device'), 'proxy_unavailable')
+        for events in ([start, seen], [start, seen, event(10002), event(3, finished_tasks=[3])],
+                       [start, event(20000, first=['Other']), event(10000)], [], [start, *end]):
+            self.assertEqual(proxy_check_outcome(events, 'device'), 'navigation_failure')
+        self.assertEqual(proxy_check_outcome([start, seen, *end], 'other-device'), 'navigation_failure')
+
     def test_promoted_overlays_supply_new_event_maps_in_worker_load_order(self):
         tables, installed, tiles = fixture()
         with tempfile.TemporaryDirectory() as directory:
@@ -407,18 +505,26 @@ class NavigationTests(unittest.TestCase):
                 result, evidence = load_tables(root, now=1000)
             self.assertEqual(result, tables)
             self.assertTrue(all('/' + revision + '/' in c.args[0] for c in request.call_args_list[1:]))
+            with patch('maa_planner.navigation_catalog._request', return_value={'sha': revision}) as lookup:
+                current, renewed = load_tables(root, now=1000 + MAX_AGE)
+                self.assertEqual(current, tables)
+                self.assertEqual(renewed['fetched_at'], 1000 + MAX_AGE)
+                self.assertEqual(renewed['sha256'], evidence['sha256'])
+                self.assertEqual(lookup.call_count, 1)
+            evidence = renewed
+            later = 1000 + MAX_AGE
             with patch('maa_planner.navigation_catalog._request', side_effect=PrtsError('network', 'offline')) as request:
-                self.assertEqual(load_tables(root, now=1001)[1], evidence)
+                self.assertEqual(load_tables(root, now=later + 1)[1], evidence)
                 request.assert_not_called()
                 with self.assertRaises(PrtsError):
-                    load_tables(root, now=1000 + MAX_AGE)
+                    load_tables(root, now=later + MAX_AGE)
                 with self.assertRaises(PrtsError):
-                    load_tables(root, now=1001, refresh=True)
+                    load_tables(root, now=later + 1, refresh=True)
                 path = root / 'var/cache/copilot-navigation/catalog.json'
                 saved = json.loads(path.read_text()); saved['tables']['retro_table'] = {}
                 path.write_text(json.dumps(saved))
                 with self.assertRaises(PrtsError):
-                    load_tables(root, now=1001)
+                    load_tables(root, now=later + 1)
 
 
 class NavigationCliTests(unittest.TestCase):
@@ -613,7 +719,7 @@ class NavigationCliTests(unittest.TestCase):
                         records[3]['run_id'] = 'old-run'
                     (run / 'callbacks.jsonl').write_text('\n'.join(json.dumps(r) for r in records))
                     phase = 'stage_locked' if mode == 'locked' else 'navigation' if mode == 'unfinished' else 'navigation_complete'
-                    (run / 'worker-result.json').write_text(json.dumps({'phase': phase}))
+                    (run / 'worker-result.json').write_text(json.dumps({'phase': phase, 'run_id': run.name, 'exit_code': 1 if mode == 'locked' else 0}))
                     return 1 if mode == 'locked' else 0
                 mock('execute', side_effect=execute)
                 result = navigate(root, 'nl 9')

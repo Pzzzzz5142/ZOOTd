@@ -91,6 +91,7 @@ class CandidateReport:
     activity_name: str | None = None
     eligible: bool = False
     rejected_by: list[str] = field(default_factory=list)
+    navigation: dict[str, str] | None = None
     # ``inventory`` is the effective T3/blue-material quantity used by policy.
     inventory: int | None = None
     direct_inventory: int | None = None

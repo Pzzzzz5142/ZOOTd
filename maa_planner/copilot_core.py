@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from .navigation_layouts import DV_SPECIAL_ACCESS, navigation_layout, stage_panel_tasks
+from .navigation_catalog import RESOURCE_LAYERS
 
 def launch_game(address):
     """Wait for Android's actual launch result; am may exit zero on errors."""
@@ -46,6 +47,12 @@ def map_recognized(message, value, code):
             and result.get('text') in (code, code.replace('-', '')))
 
 
+def device_statistics(msg, value, uuid):
+    return (msg == 2 and value.get('uuid') == uuid
+            and value.get('what') in ('ScreencapCost', 'EmulatorFPS')
+            and set(value) == {'uuid', 'what', 'details'} and isinstance(value['details'], dict))
+
+
 def special_panel_complete(events, *, task_id, code, route=None):
     """Require marker, available start and exact title in one finished Custom."""
     if navigation_layout(route) != DV_SPECIAL_ACCESS or route['code'] != code:
@@ -62,11 +69,7 @@ def special_panel_complete(events, *, task_id, code, route=None):
                 or value.get('what') in ('GameOffline', 'Disconnect', 'Reconnecting', 'ExceededLimit')
                 or value.get('taskchain') in ('Fight', 'Copilot')):
             return False
-        if (msg == 2 and active is not None and not finished
-                and value.get('uuid') == active[0]
-                and value.get('what') in ('ScreencapCost', 'EmulatorFPS')
-                and set(value) == {'uuid', 'what', 'details'}
-                and isinstance(value['details'], dict)):
+        if active is not None and not finished and device_statistics(msg, value, active[0]):
             continue
         key = (value.get('uuid'), value.get('taskid'))
         if (value.get('taskchain') != 'Custom' or type(key[1]) is not int or key[1] != task_id
@@ -99,6 +102,101 @@ def special_panel_complete(events, *, task_id, code, route=None):
                 return False
             finished = True
     return finished
+
+
+def _startup_runout(value):
+    """Native ProcessTask reports Runout, not failure, when a limit is reached."""
+    detail = value.get('details', {})
+    return (value.get('taskchain') == 'StartUp' and value.get('subtask') == 'ProcessTask'
+            and value.get('what') == 'ExceededLimit' and isinstance(detail, dict)
+            and isinstance(detail.get('task'), str) and bool(detail['task'].strip())
+            and type(detail.get('exec_times')) is int
+            and type(detail.get('max_times')) is int
+            and detail['exec_times'] >= detail['max_times'] >= 0
+            and detail.get('action') is None)
+
+
+def _setup_guard_stop(message, value):
+    """The worker deliberately stops its home and terminal recognition guards."""
+    detail = value.get('details', {})
+    return ((value.get('first') == ['Home', 'Home@ReturnButtons']
+             and home_recognized(message, value))
+            or (message == 20001 and value.get('taskchain') == 'Custom'
+                and value.get('subtask') == 'ProcessTask' and value.get('first') == ['Terminal-Entry']
+                and detail.get('task') == 'Stop' and detail.get('algorithm') == 'JustReturn'
+                and detail.get('action') == 'Stop'))
+
+
+def navigation_complete(events, code, *, route=None):
+    """Bind target OCR to the same completed Custom chain and final task list."""
+    active = completed = None
+    matched = finished = False
+    chain_start = 0
+    startup = transition_device = None
+    startup_process_ids = set()
+    startup_completed = startup_transition = False
+    for index, event in enumerate(events):
+        msg, value = event['message'], event['details']
+        key = (value.get('uuid'), value.get('taskid'))
+        detail = value.get('details', {})
+        if (msg == 20003 and startup is not None and not startup_completed
+                and key[0] == startup[0] and type(key[1]) is int
+                and key[1] in startup_process_ids and _startup_runout(value)):
+            # A Runout notification follows an observed native ProcessTask;
+            # it is harmless only if the enclosing StartUp later completes.
+            startup_transition = True
+            transition_device = startup[0]
+            continue
+        if (msg in (0, 1, 10000, 10004, 20000, 20004)
+                or value.get('what') in ('GameOffline', 'Disconnect', 'Reconnecting', 'ExceededLimit')
+                or (msg == 20003 and isinstance(detail, dict)
+                    and ('exec_times' in detail or 'max_times' in detail))
+                or (isinstance(detail, dict) and detail.get('action') == 'Stop'
+                    and (type(key[1]) is not int or key[1] < 0 or key != active
+                         or matched or not _setup_guard_stop(msg, value)))
+                or value.get('taskchain') in ('Fight', 'Copilot')):
+            return False
+        if msg == 10001:
+            if startup_transition or (transition_device is not None and key[0] != transition_device):
+                return False
+            startup = key if (value.get('taskchain') == 'StartUp' and type(key[1]) is int
+                              and key[1] >= 0 and isinstance(key[0], str) and key[0]) else None
+            startup_process_ids.clear()
+            startup_completed = False
+            completed = None
+            finished = False
+            active = key if (value.get('taskchain') == 'Custom' and type(key[1]) is int
+                             and isinstance(key[0], str) and key[0]) else None
+            matched = False
+            chain_start = index
+        if startup is not None and key[0] == startup[0] and value.get('taskchain') == 'StartUp':
+            if (msg in (20001, 20002) and value.get('subtask') == 'ProcessTask'
+                    and type(key[1]) is int and key[1] >= 0 and not startup_completed):
+                startup_process_ids.add(key[1])
+            if msg == 10002 and type(key[1]) is int and key == startup:
+                startup_completed = True
+        if msg == 3 and startup is not None:
+            if startup_transition:
+                if (not startup_completed or type(key[1]) is not int or key != startup
+                        or value.get('taskchain') != 'StartUp'
+                        or value.get('finished_tasks') != [startup[1]]
+                        or type(value['finished_tasks'][0]) is not int):
+                    return False
+                startup_transition = False
+            startup = None
+        if (active is not None and key == active and value.get('first') == ['ZootdNavigate']
+                and map_recognized(msg, value, code)):
+            matched = True
+        if msg == 10002 and key == active and matched and value.get('taskchain') == 'Custom':
+            completed = active
+        if msg == 3 and completed is not None:
+            finished = (key == completed and value.get('taskchain') == 'Custom'
+                        and value.get('finished_tasks') == [completed[1]]
+                        and type(value['finished_tasks'][0]) is int)
+        if (msg == 3 and active is not None and special_panel_complete(
+                events[chain_start:index + 1], task_id=active[1], code=code, route=route)):
+            finished = True
+    return finished and not startup_transition
 
 
 def callbacks_are_fresh(events, *, run_id, started_ns, finished_ns):
@@ -147,11 +245,7 @@ def raid_preflight_complete(events, *, task_id, code):
         # Native device statistics have no task identity and can arrive between
         # Custom callbacks or just after their terminal. They cannot establish
         # stage, mode or completion, and remain bound to the same device.
-        if (msg == 2 and active is not None
-                and value.get('uuid') == active[0]
-                and value.get('what') in ('ScreencapCost', 'EmulatorFPS')
-                and set(value) == {'uuid', 'what', 'details'}
-                and isinstance(value['details'], dict)):
+        if active is not None and device_statistics(msg, value, active[0]):
             continue
         key = (value.get('uuid'), value.get('taskid'))
         if (value.get('taskchain') != 'Custom' or type(key[1]) is not int or key[1] != task_id
@@ -391,7 +485,7 @@ def _worker(root: Path, run: Path, address: str, progress: dict) -> int:
                 raise RuntimeError('MaaCore operation failed')
 
         check(lib.AsstSetUserDir(str(run).encode()))
-        resources = ('var/data', 'var/data/MaaResource', 'var/data/cache')
+        resources = RESOURCE_LAYERS
         for resource in resources:
             check(lib.AsstLoadResource(str(root / resource).encode()))
         check(lib.AsstLoadResource(str(run / 'navigation').encode()))
@@ -466,10 +560,13 @@ def _worker(root: Path, run: Path, address: str, progress: dict) -> int:
                         first = len(records)
                     task_id = run_task(b'Custom', b'{"task_names":["ZootdNavigate"]}')
                     with mutex:
+                        events = records[first:]
                         special_panel_observed = special_panel_complete(
-                            records[first:], task_id=task_id, code=route['code'], route=route)
-                    if special_panel_observed:
-                        map_observed.set()
+                            events, task_id=task_id, code=route['code'], route=route)
+                        if navigation_complete(events, route['code'], route=route):
+                            map_observed.set()
+                        else:
+                            map_observed.clear()
 
                 def swipe(index):
                     # Reuse installed MAA swipe geometry. Move right once, then
@@ -489,6 +586,8 @@ def _worker(root: Path, run: Path, address: str, progress: dict) -> int:
                     progress['phase'] = 'stage_locked'
                     raise RuntimeError('Stage prerequisite is locked')
                 if not map_observed.is_set():
+                    if route.get('provider') == 'maa':
+                        raise RuntimeError('Installed navigation did not prove the requested detail')
                     if not scan_map([root / path / 'resource' for path in resources], route['code'],
                                     run / f'map-vision-{navigation_attempt}',
                                     capture=capture, click_and_confirm=click_and_confirm, swipe=swipe):
@@ -524,6 +623,12 @@ def _worker(root: Path, run: Path, address: str, progress: dict) -> int:
             navigate()
             if route.get('navigation_only'):
                 progress['phase'] = 'navigation_complete'
+                if route.get('check_saved_proxy'):
+                    with mutex:
+                        progress['navigation_events'] = len(records)
+                    progress['phase'] = 'proxy_check'
+                    run_task(b'Custom', b'{"task_names":["StageQueue@CheckPrts"]}')
+                    progress['phase'] = 'proxy_complete'
                 return 0
             if route.get('raid'):
                 # Never enqueue a battle until this separate zero-battle task

@@ -71,11 +71,11 @@ flowchart LR
 
 - 当前没有 MAA 活动，或进入活动结束前安全边界。
 - 必需来源过期、不可用、结构异常、请求身份变化或缓存哈希失败。
-- MAA 活动缺少合法最低版本，MaaCore 版本不足，或本地资源不能导航关卡。
+- MAA 活动缺少合法最低版本，MaaCore 版本不足，或官方与通用导航均无对应路线。
 - 一图流没有对应关卡/材料、样本不足，或数值异常。
 - Depot 不完整、过期、属于其他命名空间，或目标材料未被观察到。
 - 关卡已在本账号命名空间、本活动实例中被明确的非三星结果隔离。
-- 零体力 preflight 未得到三个 Custom 按序完成、目标关选择及其后的 `UsePrtsSuccessCheck` 画面匹配证据；预检不要求或生成三星战斗证明。
+- 零体力 preflight 缺少同设备本次完整导航链的精确详情证明，或随后独立代理检查链缺少 `UsePrtsSuccessCheck` 画面匹配；预检不要求或生成三星战斗证明。
 - 决策 JSON 的 schema、关卡码、活动实例或执行参数未通过启动器二次校验。
 
 ## MAA Core 与资源一致性
@@ -124,7 +124,7 @@ Copilot 独立运行资源层在 `Copilot@EndOfAction` 识别后明确等待 250
 
 `navigation_catalog.py` 从同一游戏数据 revision 的 stage、zone、activity、retro 表建立按普通/突袭模式隔离的关卡目录。突袭记录必须与实际普通记录的 code、zone、levelId、diffGroup 一致，保留独立的 canonical stageId 与 Tile 核对；PRTS 查询 ID 映射到普通版本，返回身份在本轮模式目录内重新解析。运行缓存和来源哈希位于 `var/cache/copilot-navigation/`，当期活动与分区窗口每次按当前时间检查；旧活动使用常驻表的 zone，而不是已经过期的复刻 zone。安装的 MAA `stages.json` 仅兼容既有 `_perm` 账本身份，Tile overview 用于核对可执行地图。原作业与绑定精确地图后的执行副本分别保存哈希，模式授权进入整轮快照和逐尝试结果；成功终态必须匹配执行副本的地图身份。模式过滤、确认及预算边界见[运维手册](operations.md#单次-copilot-通关实验phase-3)。
 
-`copilot_navigation.py` 按入口类别生成每次运行的 OCR/滑动任务，活动名、分区名、目标编号来自数据，不维护逐关导航配置。`navigation_layouts.py` 单独描述已有证据的 UI 适配：绿野幻梦归档版实验基地的两个 DV-S 隐藏关、长夜临光归档版城市霓虹的五个 NL-S 棋子入口。适配绑定活动、分区、关卡和难度身份；不根据 `-S-` 或 `apCost=0` 推断版式，不决定关卡是否存在。任务图、地图回退与特殊页证据共用选择函数，只有适配匹配且本次完整 Custom 证明成立，才调整隔离 Core 的特殊标题和按钮 ROI。未知版式继续通用导航，并须证明准确详情才能执行。地图选关先使用 MAA 的 `ClickStageName`；失败后由 `navigation_vision.py` 依次读取上游 `StageNavigation/SideStory/<前缀>/<编号>.png` 模板、执行上游 `MultiCopilotTaskPlugin::find_stage` 的白字 HSV 预处理，再对反色图执行相同处理以覆盖浅色卡片上的深色编号。不新增逐关模板，不修改 live runtime；使用当前 runtime 的 PaddleCharOCR 模型和 ClickStageName 替换规则，当前发布版 MaaCore v6.18.0 没有独立的地图 OCR API，因此 RapidOCR 仅提供推理调用。资源关列表保留横向位置时，使用原生滑动任务双向搜索数据中的分区名，入口最多滑动 9 次。
+日常刷图和 Copilot 共用同一个导航目录、任务生成器、worker 和详情证明。目录遍历基础资源、MaaResource 与已提升的 API 缓存中的 `resource/tasks/**/*.json`，按任务名识别官方路线；常驻归档（retro）路线不复用遗留当期活动横幅的官方任务，仍走数据驱动的常驻入口。官方任务执行后仍须独立确认目标详情。没有适用官方任务时，`copilot_navigation.py` 按入口类别生成每次运行的 OCR/滑动任务，活动名、分区名、目标编号来自数据，不维护逐关导航配置。`navigation_layouts.py` 单独描述已有证据的 UI 适配：绿野幻梦归档版实验基地的两个 DV-S 隐藏关、长夜临光归档版城市霓虹的五个 NL-S 棋子入口。适配绑定活动、分区、关卡和难度身份；不根据 `-S-` 或 `apCost=0` 推断版式，不决定关卡是否存在。任务图、地图回退与特殊页证据共用选择函数，只有适配匹配且本次完整 Custom 证明成立，才调整隔离 Core 的特殊标题和按钮 ROI。未知版式继续通用导航，并须证明准确详情才能执行。地图选关先使用 MAA 的 `ClickStageName`；失败后由 `navigation_vision.py` 依次读取上游 `StageNavigation/SideStory/<前缀>/<编号>.png` 模板、执行上游 `MultiCopilotTaskPlugin::find_stage` 的白字 HSV 预处理，再对反色图执行相同处理以覆盖浅色卡片上的深色编号。不新增逐关模板，不修改 live runtime；使用当前 runtime 的 PaddleCharOCR 模型和 ClickStageName 替换规则，当前发布版 MaaCore v6.18.0 没有独立的地图 OCR API，因此 RapidOCR 仅提供推理调用。资源关列表保留横向位置时，使用原生滑动任务双向搜索数据中的分区名，入口最多滑动 9 次。
 
 扫描每幅图最多两次全图检测及批量文字识别，不生成固定坐标窗口。单次扫描最多提出一个模板候选和每种字色各一个 OCR 候选，OCR 要求完整编号匹配、置信度不低于 0.5；每次候选之后重新截图。最多扫描 7 幅图、滑动 6 次，连续两次滑动后缩小灰度图的平均差异低于 3 时提前报告 `stage_not_found_on_map`，具体静止原因保存在识别记录。地图文字或模板只用于提出点击位置；成功仍要求目标详情页编号 OCR、同一 Custom 链完成、最终任务列表及本次时间边界内的新鲜回调。零战斗模式和作业执行复用同一证据门。
 

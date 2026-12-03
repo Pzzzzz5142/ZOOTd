@@ -36,7 +36,7 @@
 - `config/tasks/verify-fight.toml`：保留的显式单场任务；自动 preflight 不调用它，不额外打一场来检测代理。
 - `config/tasks/annihilation.toml`：每次只执行一笔、随后核对客户端周进度的剿灭事务。
 - `config/tasks/depot.toml`：把原生 StartUp 与当次仓库扫描合在同一个 MaaCore 任务链中。
-- `config/tasks/proxy-preflight.toml`：同一 Core 中用三个 Custom 完成零体力导航与代理开关检查；关卡非交互注入，开始战斗/用药入口由检查专用 overlay 禁止。
+- `config/tasks/proxy-preflight.toml`：原生三段 Custom 预检的手工兼容入口。托管刷图通过 `maa_planner/farming_navigation.py` 调用与 Copilot 共享的导航 worker。
 - `config/tasks/daily.toml`：可重入的基建、公招和信用商店维护；无人机目标由启动器非交互注入；基建拆成普通设施换班和受保护宿舍恢复两个原生 Infrast 阶段；公招先以 09:00 自动确认普通 3–5 星并保护 `支援机械`，随后用独立的原生 Recruit 阶段以 03:50 自动确认小车；若同槽有保证 4/5 星则仍优先高星，只有 6 星留给人工确认；不会在中途关闭启动器持有的 Waydroid 会话。
 - `config/infrast/protected-dorm.json`：四间宿舍的官方自定义排班；没有任何具名干员，只允许从游戏“未进驻”筛选结果自动补位。
 - `config/tasks/award-only.toml`：固定放在整轮最后的普通任务奖励领取；同时供轻量 E2E 复用，不进入基建、公招、商店、邮件或战斗。

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from dataclasses import dataclass
@@ -228,26 +227,3 @@ def current_core_version(root: Path) -> str:
     if not match:
         raise SourceError("MaaCore version output is unrecognized")
     return match.group(1)
-
-
-def navigation_stages(root: Path) -> set[str]:
-    result: set[str] = set()
-    directories = (
-        root / "var/data/resource/tasks/Stages",
-        root / "var/data/MaaResource/resource/tasks/Stages",
-    )
-    for directory in directories:
-        if not directory.is_dir():
-            continue
-        for path in directory.glob("*.json"):
-            try:
-                with path.open("r", encoding="utf-8") as handle:
-                    payload = json.load(handle)
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(payload, dict):
-                continue
-            for key in payload:
-                if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9]+-[A-Za-z0-9]+", key):
-                    result.add(key)
-    return result

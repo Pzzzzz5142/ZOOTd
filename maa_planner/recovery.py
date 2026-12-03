@@ -780,7 +780,7 @@ def _incident_evidence(
         "scope": {
             "path": "docs/llm-recovery-scope.md",
             "sha256": sha256_bytes(scope_bytes),
-            "version": 16,
+            "version": 17,
         },
         "controller_repository": controller_repository,
         "repair_policy": {
@@ -1216,6 +1216,14 @@ def verify_recovered_run(
         phases[phase].get("result") not in ACCEPTED_RESULTS for phase in expected
     ):
         raise RecoveryError("not every full-run phase has an accepted terminal result")
+
+    for phase in _phase_results(failed_events):
+        if phase.get("phase") == "farming" and phase.get("outcome") == "navigation-failed":
+            details = phase.get("details", {})
+            required = f"{details.get('navigation_provider')}/{details.get('stage')}"
+            confirmed = phases.get("farming", {}).get("details", {}).get("confirmed_navigation", "")
+            if required not in confirmed.split():
+                raise RecoveryError("replay did not confirm the failed stage with its original navigation provider")
 
     final_payload = success_events[-1].get("payload")
     if (

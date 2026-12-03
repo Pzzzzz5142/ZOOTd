@@ -79,10 +79,12 @@ depot_scan_attempted=false
 inventory_snapshot_ready=false
 depot_scan_outcome=not-attempted
 core_log_cursor_args=()
-proxy_preflight_evidence_log=""
 stage_fight_completed=false
 stage_fight_evidence_log=""
 stage_run_outcome=not-attempted
+failed_navigation_stage=""
+failed_navigation_provider=""
+declare -A confirmed_navigation=()
 farming_sanity_cleared=false
 regular_proxy_scope="29c76524662bd6e6e945f273"
 regular_fallback_outcome=not-attempted
@@ -952,46 +954,42 @@ scan_depot_inventory_once() {
     done
 }
 
-proxy_preflight_log_is_complete() {
-    local log_file="$1"
-
-    [[ -s "${log_file}" ]] || return 1
-    [[ "$(grep -Fc -- "Custom Start" "${log_file}")" -eq 3 ]] || return 1
-    [[ "$(grep -Fc -- "Custom Completed" "${log_file}")" -eq 3 ]] || return 1
-    grep -Fq -- "AllTasksCompleted" "${log_file}" || return 1
-    ! grep -Eq -- "Fight (Start|Completed|Error)|Custom Error|Mission started|Use [0-9]+ .*medicine|GameOffline" "${log_file}"
-}
-
 game_client_has_saved_proxy() {
-    local stage_code="$1"
-    local log_prefix="$2"
-    local preflight_log="${log_prefix}-proxy-preflight-${stage_code}.log"
-    local fight_core_offset
+    local stage_code="$1" log_prefix="$2" provider="$3" stage_id="$4"
+    local report="${log_prefix}-navigation-${stage_code}.json"
+    local result
 
-    proxy_preflight_evidence_log=""
-    farming_evidence_log="${preflight_log}"
-    supervisor_active_evidence="${preflight_log}"
-    capture_core_log_cursor || return 1
-    info "checking ${stage_code} navigation and saved proxy without spending sanity"
-    render_runtime_task proxy-preflight "${stage_code}"
-    if ! run_farming_soft_with_timeout 180 env \
-       MAA_CONFIG_DIR="${runtime_task_config_dir}" "${maa}" \
-           --log-file="${preflight_log}" run proxy-preflight \
-           --profile "${MAA_HOST_PROFILE}" --user-resource; then
+    screen_outcome=navigation-failed
+    observed_provider="${provider}"
+    farming_evidence_log="${report}"
+    supervisor_active_evidence="${report}"
+    ensure_runtime_task_config_view
+    if ! run_farming_soft_with_timeout 180 env PYTHONPATH="${project_root}" \
+        python3 -m maa_planner.farming_navigation --root "${project_root}" \
+        --stage "${stage_code}" --provider "${provider}" --stage-id "${stage_id}" \
+        --address "${waydroid_serial}" --config-view "${runtime_task_config_dir}" --output "${report}"; then
+        observed_provider="$(jq -er '.provider' "${report}" 2>/dev/null)" || observed_provider="${provider}"
+        [[ "${observed_provider}" != auto ]] || screen_outcome=unavailable
         return 1
     fi
-    proxy_preflight_log_is_complete "${preflight_log}" || return 1
-    # Custom completion alone does not prove navigation or proxy state.
-    # Require fresh target navigation and the following read-only PRTS match.
-    if ! timeout --signal=TERM --kill-after=2s 1m "${planner}" check-proxy \
-        --log "${core_log}" --since-byte "${fight_core_offset}" \
-        "${core_log_cursor_args[@]}" --stage "${stage_code}" \
-        8>&- 9>&- >/dev/null 2>&1; then
-        info "${stage_code} has no fresh saved-proxy screen proof"
-        return 1
-    fi
-    proxy_preflight_evidence_log="${preflight_log}"
-    info "the game client enables saved proxy on ${stage_code}; no battle was run"
+    result="$(jq -er --arg stage "${stage_code}" '
+        select(.stage == $stage and .consumes_sanity == false)
+        | if .status == "success" and .evidence_type == "fresh_detail_and_saved_proxy"
+             and (.provider == "maa" or .provider == "custom") then "ready"
+          elif .status == "failed" then .category else empty end
+    ' "${report}")" || return 1
+    observed_provider="$(jq -er '.provider' "${report}")" || return 1
+    info "${stage_code} navigation provider=${observed_provider}, preflight=${result}: ${report}"
+    case "${result}" in
+        ready)
+            confirmed_navigation["${observed_provider}/${stage_code}"]=1
+            screen_outcome=ready
+            return 0 ;;
+        navigation_missing) screen_outcome=no-route ;;
+        stage_closed|stage_locked|catalog_unavailable) screen_outcome=unavailable ;;
+        proxy_unavailable) screen_outcome=proxy-unavailable ;;
+    esac
+    return 1
 }
 
 fight_log_observes_sanity_below() {
@@ -1035,8 +1033,8 @@ run_sanity_fight() {
     fi
     render_runtime_task sanity-fight "${stage_code}"
     run_soft_with_timeout "${duration_seconds}s" env \
-        MAA_CONFIG_DIR="${runtime_task_config_dir}" "${maa}" --log-file="${log_file}" \
-            run sanity-fight --profile "${MAA_HOST_PROFILE}"
+        MAA_CONFIG_DIR="${runtime_task_config_dir}/panel-fight" "${maa}" --log-file="${log_file}" \
+            run sanity-fight --profile "${MAA_HOST_PROFILE}" --user-resource
 }
 
 run_verify_fight() {
@@ -1398,7 +1396,9 @@ run_weekly_annihilation_if_due() {
 run_stage_with_proxy_retries() {
     local stage_code="$1" activity_instance="$2" log_prefix="$3"
     local failures=0 attempt=0 fight_core_offset fight_log status reconciliation
-    local outcome recorded streak command_succeeded
+    local outcome recorded streak command_succeeded handoff_failed
+    local provider="${4:-auto}" stage_id="${5:-}"
+    local screen_outcome=proxy-unavailable observed_provider="${provider}"
     local proxy_reusable=false screen_failures=0
     local deadline=$((SECONDS + 14400))
 
@@ -1422,11 +1422,21 @@ run_stage_with_proxy_retries() {
         attempt=$((attempt + 1))
         info "${stage_code} attempt ${attempt}: ${failures}/3 consecutive unsuccessful attempts"
         if [[ "${proxy_reusable}" != true ]]; then
-            if ! game_client_has_saved_proxy "${stage_code}" "${log_prefix}-attempt-${attempt}"; then
+            if ! game_client_has_saved_proxy "${stage_code}" "${log_prefix}-attempt-${attempt}" "${provider}" "${stage_id}"; then
+                if [[ "${screen_outcome}" == unavailable || "${screen_outcome}" == no-route ]]; then
+                    stage_run_outcome="${screen_outcome}"
+                    return 1
+                fi
                 failures=$((failures + 1))
                 screen_failures=$((screen_failures + 1))
                 info "${stage_code} screen check unavailable (${screen_failures}/2); no proxy-failure mark is written"
                 if (( screen_failures >= 2 )); then
+                    if [[ "${screen_outcome}" == navigation-failed ]]; then
+                        failed_navigation_stage="${stage_code}"
+                        failed_navigation_provider="${observed_provider}"
+                        stage_run_outcome=navigation-failed
+                        return 1
+                    fi
                     stage_run_outcome=screen-unavailable
                     return 1
                 fi
@@ -1452,13 +1462,14 @@ run_stage_with_proxy_retries() {
         outcome=unknown
         recorded=false
         streak=0
+        handoff_failed=false
         if reconciliation="$(timeout --signal=TERM --kill-after=2s 1m \
             "${planner}" reconcile-fight --failure-unit entry --log "${core_log}" \
             --since-byte "${fight_core_offset}" "${core_log_cursor_args[@]}" \
             --stage "${stage_code}" --activity-instance "${activity_instance}" \
             8>&- 9>&- 2>/dev/null)"; then
-            IFS=$'\t' read -r outcome recorded streak < <(
-                jq -er '[.outcome, .recorded, .consecutive_failures] | @tsv' <<<"${reconciliation}"
+            IFS=$'\t' read -r outcome recorded streak handoff_failed < <(
+                jq -er '[.outcome, .recorded, .consecutive_failures, (.navigation_failed == true)] | @tsv' <<<"${reconciliation}"
             ) || outcome=unknown
         fi
         if [[ "${outcome}" == verified ]]; then
@@ -1467,6 +1478,17 @@ run_stage_with_proxy_retries() {
             if [[ "${command_succeeded}" == true ]]; then
                 failures=0
             fi
+        fi
+        if [[ "${handoff_failed}" == true ]]; then
+            failures=$((failures + 1))
+            if (( failures >= 3 )); then
+                failed_navigation_stage="${stage_code}"
+                failed_navigation_provider="${observed_provider}"
+                stage_run_outcome=navigation-failed
+                return 1
+            fi
+            info "${stage_code} Fight lost the confirmed panel; repeating navigation before retry"
+            continue
         fi
         if [[ "${outcome}" == quarantined ]]; then
             stage_run_outcome=quarantined
@@ -1507,8 +1529,9 @@ run_stage_with_proxy_retries() {
 }
 
 run_regular_fallback() {
-    local stage_code fallback_stamp availability
+    local stage_code fallback_stamp availability saw_missing=false other_outcome=false
     regular_fallback_outcome=no-client-authorized-fight
+    [[ -z "${failed_navigation_stage:-}" ]] || return 1
     [[ "${farming_contracts_ready}" == true && "${planner_helpers_ready}" == true ]] || return 1
     for stage_code in "${regular_fallback_stages[@]}"; do
         availability="$(timeout 1m "${planner}" regular-stage-availability --stage "${stage_code}" 8>&- 9>&- 2>/dev/null)" || availability=unknown
@@ -1519,11 +1542,16 @@ run_regular_fallback() {
         fallback_stamp="$(date '+%Y%m%d-%H%M%S-%N')"
         run_stage_with_proxy_retries "${stage_code}" "${regular_proxy_scope}" \
             "${project_root}/var/state/host/${fallback_stamp}-fallback" || true
+        [[ -z "${failed_navigation_stage:-}" ]] || return 1
+        if [[ "${stage_run_outcome}" == no-route ]]; then saw_missing=true; else other_outcome=true; fi
         if [[ "${farming_sanity_cleared}" == true ]]; then
             regular_fallback_outcome=sanity-below-global-minimum
             return 0
         fi
     done
+    if [[ "${saw_missing}" == true && "${other_outcome}" == false ]]; then
+        regular_fallback_outcome=no-navigation-route
+    fi
     # A prior single battle is progress, not proof that the sanity tail cleared.
     return 1
 }
@@ -1537,18 +1565,19 @@ activity_decision_is_safe() {
 
 run_planned_activity_candidates() {
     local decision_file="$1" farm_stamp="$2"
-    local stage_code item_id activity_instance
+    local stage_code item_id activity_instance provider stage_id
 
-    while IFS=$'\t' read -r stage_code item_id activity_instance; do
+    while IFS=$'\t' read -r stage_code item_id activity_instance provider stage_id; do
         if run_stage_with_proxy_retries "${stage_code}" "${activity_instance}" \
-            "${project_root}/var/state/host/${farm_stamp}-activity-${stage_code}"; then
+            "${project_root}/var/state/host/${farm_stamp}-activity-${stage_code}" "${provider}" "${stage_id}"; then
             activity_fight_completed="${stage_fight_completed}"
             return 0
         fi
+        [[ -z "${failed_navigation_stage:-}" ]] || return 1
         info "${stage_code} unavailable after its retry policy; trying the next planned activity candidate"
     done < <(
         jq -r '.evidence.execution_candidates[]
-            | [.stage_code, .item_id, .activity_instance] | @tsv' "${decision_file}"
+            | [.stage_code, .item_id, .activity_instance, (.navigation.provider // "maa"), (.navigation.stage_id // "")] | @tsv' "${decision_file}"
     )
     return 1
 }
@@ -1919,6 +1948,9 @@ if [[ -n "${stage}" && "${farming_contracts_ready}" == true ]]; then
         "${project_root}/var/state/host/${fight_stamp}-manual"; then
         farming_phase_result=succeeded
         farming_phase_outcome="explicit-${stage_run_outcome}"
+    elif [[ "${stage_run_outcome}" == no-route ]]; then
+        farming_phase_result=policy-resolved
+        farming_phase_outcome=explicit-no-navigation-route
     fi
 elif [[ -z "${stage}" && "${farm_mode}" == auto && "${auto_farm_ready}" == true ]]; then
     farming_phase_result=degraded
@@ -1973,7 +2005,7 @@ fi
 
 if [[ -z "${stage}" && "${farm_mode}" == auto &&
       "${farming_contracts_ready}" == true &&
-      "${planner_helpers_ready}" == true ]]; then
+      "${planner_helpers_ready}" == true && -z "${failed_navigation_stage}" ]]; then
     if [[ "${farming_sanity_cleared}" == true ]]; then
         farming_phase_result=succeeded
         farming_phase_outcome=activity-sanity-below-global-minimum
@@ -1990,6 +2022,10 @@ if [[ -z "${stage}" && "${farm_mode}" == auto &&
             else
                 farming_phase_outcome="regular-fallback-${regular_fallback_outcome}"
             fi
+        elif [[ "${regular_fallback_outcome}" == no-navigation-route &&
+                ( "${farming_phase_result}" == policy-resolved || "${farming_phase_outcome}" == no-authorized-fight ) ]]; then
+            farming_phase_result=policy-resolved
+            farming_phase_outcome=no-navigation-route
         else
             farming_phase_result=degraded
             farming_phase_outcome=no-client-authorized-fight
@@ -1997,13 +2033,24 @@ if [[ -z "${stage}" && "${farm_mode}" == auto &&
         fi
     fi
 fi
+farming_details=(--detail "farm_mode=${farm_mode}" --detail "stage=${stage:-automatic}")
+if [[ -n "${failed_navigation_stage}" ]]; then
+    farming_phase_result=failed
+    farming_phase_outcome=navigation-failed
+    farming_details=(--detail "farm_mode=${farm_mode}" --detail "stage=${failed_navigation_stage}"
+                     --detail "navigation_provider=${failed_navigation_provider}")
+    info "existing ${failed_navigation_provider} navigation failed for ${failed_navigation_stage}; full-run recovery required"
+fi
+if [[ "${MAA_RECOVERY_ACTIVE}" == true && ${#confirmed_navigation[@]} -gt 0 ]]; then
+    farming_details+=(--detail "confirmed_navigation=${!confirmed_navigation[*]}")
+fi
 if [[ -n "${farming_evidence_log}" && -f "${farming_evidence_log}" ]]; then
     supervisor_record_phase farming "${farming_phase_result}" "${farming_phase_outcome}" \
-        --detail "farm_mode=${farm_mode}" --detail "stage=${stage:-automatic}" \
+        "${farming_details[@]}" \
         --evidence-file "${farming_evidence_log}" || true
 else
     supervisor_record_phase farming "${farming_phase_result}" "${farming_phase_outcome}" \
-        --detail "farm_mode=${farm_mode}" --detail "stage=${stage:-automatic}" || true
+        "${farming_details[@]}" || true
 fi
 
 current_game_day="$(server_game_day_now)"

@@ -18,7 +18,7 @@
 
 这里有三个职责不同的入口：
 
-- `[agent]` 是规划器的局部顾问。只有确定性 `plan` 已得到 `NOOP`，并且原因指向上游来源不可用、schema 变化、MAA 导航或一图流关卡映射缺失时才调用。它不能把 `NOOP` 改成 `FIGHT`。
+- `[agent]` 是规划器的局部顾问。只有确定性 `plan` 已得到 `NOOP`，并且原因指向上游来源不可用、schema 变化或一图流关卡映射缺失时才调用。它不能把 `NOOP` 改成 `FIGHT`。仅缺少导航路线时按刷图顺序换关。已有导航在运行中失败，由 supervisor 记录 `farming/navigation-failed` 和证据，完整恢复代理按事故绑定的范围修复该关导航。
 - `[supervisor]` 维护 launcher 的整轮确定性账本。每轮先把预期阶段和 Git 版本写入不可覆盖的起始事件，随后只追加阶段终态。非完整模式和合成探针仍可调用原来的只读分类器。
 - `[supervisor].recovery_*` 是完整 run 失败后的操作型恢复代理。cleanup 先写死失败终态并释放运行锁，再通过 Python Codex SDK 以 `Sandbox.full_access` 和 `ApprovalMode.deny_all` 启动一次完全无 sandbox、无命令审批的持久 thread；thread ID 写入该事故的忽略态目录，可供续跑和事后审计。它能用 shell/网络直接检查 DNS、Waydroid、ADB、游戏 UI、ANR、journal 和日志，处理游戏内资源更新与官服 APK 强制更新、点安全弹窗、等待/重启、受管 runtime 回滚，修复后反复执行新的完整 launcher。正常整轮仍然零模型调用。
 

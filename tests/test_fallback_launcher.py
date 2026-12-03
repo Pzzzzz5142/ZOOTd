@@ -7,7 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = (ROOT / 'scripts/run-daily.sh').read_text()
 DEPOT = LAUNCHER[LAUNCHER.index('scan_depot_inventory_once() {'):
-                 LAUNCHER.index('proxy_preflight_log_is_complete() {')]
+                 LAUNCHER.index('game_client_has_saved_proxy() {')]
 DAILY = LAUNCHER[LAUNCHER.index('run_daily_routine() {'):
                  LAUNCHER.index('annihilation_decision_is_safe() {')]
 

@@ -25,6 +25,12 @@ def special_panel_execution_tasks(route: dict) -> dict:
             'ClickedCorrectStage': {'roi': SPECIAL_PANEL_ROIS['title']}}
 
 
+def detail_title_task(code: str) -> dict:
+    return {'baseTask': 'ClickedCorrectStage', 'text': [code, code.replace('-', '')],
+            'action': 'DoNothing', 'next': [], 'sub': [], 'onErrorNext': [],
+            'exceededNext': [], 'fullMatch': True}
+
+
 def navigation_tasks(route: dict) -> dict:
     code = route['code']
     layout = navigation_layout(route)
@@ -40,7 +46,7 @@ def navigation_tasks(route: dict) -> dict:
                 'maxTimes': limit, 'next': next_tasks, 'exceededNext': exceeded}
 
     find = ['ZootdStage', 'ZootdZone', 'ZootdMapReady']
-    labels = route.get('activity_labels', [route['activity']])
+    labels = route.get('activity_labels', [])
     title_ocr = {'fullMatch': False, 'ocrReplace': [[r'[\s·•・.\-]+', ''], [r'^复刻[:：]?|[:：]?复刻$', '']]}
     tasks = {
         'ZootdNavigate': {'algorithm': 'JustReturn', 'next': ['ZootdEntry']},
@@ -56,12 +62,7 @@ def navigation_tasks(route: dict) -> dict:
         'ZootdStagePanel': {'baseTask': 'ClickedCorrectStageOrSwipe',
                             'action': 'DoNothing', 'sub': [], 'reduceOtherTimes': [],
                             'next': ['ZootdStageConfirmed', 'ZootdMapReady']},
-        'ZootdStageConfirmed': {
-            'baseTask': 'ClickedCorrectStage', 'text': [code, code.replace('-', '')],
-            'action': 'DoNothing', 'next': [], 'sub': [], 'onErrorNext': [],
-            'exceededNext': [], 'fullMatch': True},
-        'ZootdZone': {**ocr(route['zone_names'], find), 'maxTimes': 1,
-                     'exceededNext': ['ZootdStage', 'ZootdMapReady']},
+        'ZootdStageConfirmed': detail_title_task(code),
         'ZootdMapReady': {'algorithm': 'JustReturn', 'next': []},
     }
     if layout == DV_SPECIAL_ACCESS:
@@ -103,6 +104,21 @@ def navigation_tasks(route: dict) -> dict:
                            'maskRange': [65, 255], 'templThreshold': 0.7,
                            'roi': [0, 0, 180, 80], 'action': 'ClickSelf',
                            'postDelay': 700, 'next': following, 'maxTimes': 6, 'exceededNext': []}
+    if route.get('provider') == 'maa':
+        # Run the installed named task from the terminal. Its successful return
+        # still needs the same fresh detail and mode proof as a custom route.
+        panels = ['ZootdStageConfirmed']
+        if layout == DV_SPECIAL_ACCESS:
+            panels.append('ZootdSpecialPanel')
+        tasks['ZootdNavigate'] = {'algorithm': 'JustReturn', 'sub': [code], 'next': panels}
+        if route.get('locked_texts'):
+            tasks['ZootdNavigationLocked'] = ocr(route['locked_texts'], [], click=False)
+            panels.append('ZootdNavigationLocked')
+        return tasks
+
+    labels = labels or [route['activity']]
+    tasks['ZootdZone'] = {**ocr(route['zone_names'], find), 'maxTimes': 1,
+                          'exceededNext': ['ZootdStage', 'ZootdMapReady']}
     if route['kind'] == 'archive':
         tasks.update({
             'ZootdEntry': {'baseTask': 'StageTheme', 'template': 'StageTheme.png',

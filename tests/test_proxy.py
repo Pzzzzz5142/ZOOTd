@@ -11,7 +11,7 @@ from pathlib import Path
 
 from maa_planner.capability import (
     CapabilityKey, CapabilityLedger, CapabilityLedgerError,
-    extract_fight_observations,
+    extract_fight_observations, fight_navigation_failed,
 )
 from maa_planner.proxy import PROXY_RESOURCE, extract_saved_proxy, isolated_proxy_resource
 from maa_planner.runtime_contracts import validate_runtime_contracts
@@ -51,6 +51,17 @@ def screen_log(stage="SR-8", leaf=None):
 
 
 class ProxyLedgerTests(unittest.TestCase):
+    def test_panel_handoff_requires_current_named_fight_and_terminal_error(self):
+        start, failed = callback('TaskChainStart'), callback('TaskChainError')
+        for first in ('StageBegin', 'SR-8'):
+            error = callback('SubTaskError', first=[first])
+            self.assertTrue(fight_navigation_failed(start + error + failed, 'SR-8'))
+            self.assertFalse(fight_navigation_failed(error + failed, 'SR-8'))
+            self.assertFalse(fight_navigation_failed(start + error + callback('TaskChainError', taskid=2), 'SR-8'))
+            self.assertFalse(fight_navigation_failed(start + error + drop(3) + failed, 'SR-8'))
+        for first in ('LastBattleStageName', 'SR-7', 'FightBegin'):
+            self.assertFalse(fight_navigation_failed(start + callback('SubTaskError', first=[first]) + failed, 'SR-8'))
+
     def test_cli_reconcile_status_reset_and_replay(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -323,6 +334,8 @@ info() { :; }
 capture_core_log_cursor() { fight_core_offset=0; return 0; }
 game_client_has_saved_proxy() {
     printf '%s\n' "$1" >> "$project_root/screens"
+    if [[ "$MODE" == broken_route ]]; then screen_outcome=navigation-failed; observed_provider="$3"; return 1; fi
+    if [[ "$MODE" == no_route ]]; then screen_outcome=no-route; return 1; fi
     [[ "$MODE" != screen_failure ]]
 }
 run_sanity_fight() {
@@ -370,7 +383,9 @@ timeout() {
         reset)
             if (( count % 3 == 0 )); then outcome=verified; else outcome=retry; streak=$((count % 3)); fi ;;
     esac
-    printf '{"outcome":"%s","recorded":true,"consecutive_failures":%s}\n' "$outcome" "$streak"
+    local guard=false
+    [[ "$MODE" != broken_handoff ]] || guard=true
+    printf '{"outcome":"%s","recorded":true,"consecutive_failures":%s,"navigation_failed":%s}\n' "$outcome" "$streak" "$guard"
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
@@ -431,6 +446,21 @@ if run_regular_fallback; then exit 98; fi
             _, screens, battles = self.run_shell('if run_stage_with_proxy_retries SR-8 scope "$TEST_ROOT/test"; then exit 99; fi\n', mode)
             self.assertEqual(len(screens), expected)
             self.assertEqual(battles, [])
+
+    def test_broken_route_stops_all_candidates_and_absent_routes_preserve_fallback(self):
+        body = r'''
+printf '%s\n' '{"evidence":{"execution_candidates":[{"stage_code":"SR-8","item_id":"1","activity_instance":"s","navigation":{"provider":"custom","stage_id":"s08"}},{"stage_code":"SR-7","item_id":"2","activity_instance":"s"}]}}' > "$TEST_ROOT/decision.json"
+run_planned_activity_candidates "$TEST_ROOT/decision.json" now || true
+run_regular_fallback || true
+printf '%s\n' "${failed_navigation_stage:-none}" "${failed_navigation_provider:-none}" "$regular_fallback_outcome"
+'''
+        out, screens, battles = self.run_shell(body, 'broken_route')
+        self.assertEqual((out[:2], screens, battles), (['SR-8', 'custom'], ['SR-8'] * 2, []))
+        out, screens, battles = self.run_shell(body, 'broken_handoff')
+        self.assertEqual((out[:2], screens, battles), (['SR-8', 'custom'], ['SR-8'] * 3, ['SR-8'] * 3))
+        out, screens, battles = self.run_shell(body, 'no_route')
+        self.assertEqual((out, screens, battles), (['none', 'none', 'no-navigation-route'],
+                                                   ['SR-8', 'SR-7', 'AP-5', '1-7'], []))
 
     def test_tail_requires_fresh_clean_below_six(self):
         out, _, battles = self.run_shell('run_regular_fallback\nprintf "%s\\n" "$regular_fallback_outcome"\n', "tail")

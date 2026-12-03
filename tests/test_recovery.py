@@ -142,6 +142,7 @@ class RecoveryTests(unittest.TestCase):
         *,
         now: datetime,
         recovery_evidence: dict[str, object] | None = None,
+        confirmed_navigation: str = "",
     ) -> str:
         if recovery_evidence is None:
             run_id = start_run(repo, "full", now=now)
@@ -168,6 +169,7 @@ class RecoveryTests(unittest.TestCase):
                 phase=phase,
                 result="succeeded",
                 outcome=f"{phase}-complete",
+                details={"confirmed_navigation": confirmed_navigation} if phase == "farming" else {},
                 now=now + timedelta(seconds=index),
             )
         outcome = finish_run(
@@ -234,7 +236,7 @@ class RecoveryTests(unittest.TestCase):
                 "scope": {
                     "path": "docs/llm-recovery-scope.md",
                     "sha256": sha256_bytes(scope),
-                    "version": 16,
+                    "version": 17,
                 },
             }
             seen: dict[str, object] = {}
@@ -399,7 +401,7 @@ class RecoveryTests(unittest.TestCase):
                 evidence = json.loads(kwargs["input"])
                 seen.update(evidence)
                 self.assertEqual(evidence["retry_argv"], ["./bin/zootd", "run", "--evening-slot"])
-                self.assertEqual(evidence["scope"]["version"], 16)
+                self.assertEqual(evidence["scope"]["version"], 17)
                 backup = evidence["controller_repository"]["worktree_backup"]
                 archive = repo / backup["files"]["untracked.tar"]["path"]
                 with tarfile.open(archive) as stream:
@@ -424,7 +426,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual((repo / "var/preserved-install-arch.sh").read_bytes(), original)
             events = load_run_events(repo, failed)
             self.assertEqual(events[-3]["payload"]["status"], "failed")
-            self.assertEqual(events[-2]["payload"]["scope"]["version"], 16)
+            self.assertEqual(events[-2]["payload"]["scope"]["version"], 17)
             self.assertTrue(events[-2]["payload"]["controller_repository"]["worktree_backup"])
             self.assertEqual(seen["recovery_attempt"]["slot"], "evening")
 
@@ -494,6 +496,27 @@ class RecoveryTests(unittest.TestCase):
                 supervisor_required=True, command=(), timeout_seconds=1, diagnose=False,
             )
             self.assertEqual(result.status, "failed")
+
+    def test_navigation_repair_requires_target_and_provider_in_linked_replay(self):
+        for proof, accepted in [('maa/AP-5', False), ('maa/DS-6', False), ('custom/DS-6 maa/AP-5', True)]:
+            with self.subTest(proof=proof), tempfile.TemporaryDirectory() as directory:
+                repo = self._repo(directory)
+                failed = start_run(repo, 'full', now=START)
+                record_phase(repo, failed, phase='farming', result='failed', outcome='navigation-failed',
+                             details={'stage': 'DS-6', 'navigation_provider': 'custom'})
+                finish_run(repo, failed, process_status=1, supervisor_enabled=True, supervisor_required=True,
+                           command=(), timeout_seconds=1, diagnose=False)
+
+                def replay(argv, **kwargs):
+                    evidence = json.loads(kwargs['input'])
+                    child = self._successful_full_run(repo, now=datetime.now(UTC) + timedelta(seconds=1),
+                                                      recovery_evidence=evidence, confirmed_navigation=proof)
+                    report = self._startup_report(evidence, successful_run_id=child)
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(report).encode(), b'')
+
+                result = recover_failed_run(repo, failed, slot='manual', command=('fake-recovery',),
+                                            timeout_seconds=60, runner=replay)
+                self.assertEqual(result.status == 'recovered', accepted, result.summary)
 
     def test_recovery_is_green_only_after_new_complete_full_audit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
