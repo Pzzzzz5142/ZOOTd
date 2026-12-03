@@ -245,8 +245,11 @@ class NavigationCatalog(StageCatalog):
                     previous = game['stages'].get(prerequisite, {})
                     to_visit.extend(c['stageId'] for c in previous.get('unlockCondition', [])
                                     if isinstance(c, dict) and text(c.get('stageId')))
+            # Bundled MAA SideStory tasks target the live terminal banner,
+            # not Archive, so retro routes stay on data-driven navigation
+            # even when a legacy stage task remains installed.
             self.routes[canonical] = {
-                'provider': 'maa' if code in native_stages else 'custom',
+                'provider': 'maa' if route_kind != 'archive' and code in native_stages else 'custom',
                 'kind': route_kind, 'stage_id': canonical, 'battle_id': sid, 'code': code,
                 'activity': activity, 'activity_labels': activity_labels(activity, all_names),
                 'activity_id': instance, 'zone_id': zone_id,

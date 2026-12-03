@@ -61,6 +61,16 @@ def write_fight_view(view, code):
 def select_route(root, code, provider, stage_id):
     native = native_navigation_stages(root)
     if code in native:
+        if provider == 'auto':
+            # Archived SideStories can still have legacy live-banner tasks in
+            # MAA resources; prefer a verified cached custom archive route when
+            # present without adding network I/O to offline regular fallback.
+            try:
+                route = load_navigation(root, offline=True, native_stages=native).route(stage_id or code)
+            except (OSError, ValueError, KeyError, TypeError, PrtsError):
+                route = None
+            if route and route['provider'] == 'custom' and route['code'] == code and not route['raid']:
+                return route
         return {'provider': 'maa', 'code': code}
     if provider == 'maa':
         raise PrtsError('navigation_failure', 'The planned installed task disappeared.')

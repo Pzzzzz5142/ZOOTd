@@ -129,6 +129,30 @@ class NavigationTests(unittest.TestCase):
                 finally:
                     network.assert_not_called()
 
+    def test_archived_sidestory_ignores_legacy_live_banner_native_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for layer, name, code in [('var/data', 'tasks/tasks.json', '1-7'),
+                                      ('var/data', 'tasks/Stages/NL.json', 'NL-9'),
+                                      ('var/data/cache', 'tasks/tasks.json', 'DS-1')]:
+                path = root / layer / 'resource' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({code: {'algorithm': 'JustReturn'}}))
+            native = native_navigation_stages(root)
+            catalog = NavigationCatalog(*fixture(), now=150, native_stages=native)
+            archive = catalog.route('NL-9', require_tiles=True)
+            self.assertEqual((archive['kind'], archive['provider']), ('archive', 'custom'))
+            self.assertEqual(navigation_tasks(archive)['ZootdEntry']['baseTask'], 'StageTheme')
+            self.assertEqual(catalog.route('DS-1')['provider'], 'maa')
+            with patch('maa_planner.farming_navigation.load_navigation', return_value=catalog) as load:
+                auto_archive = select_route(root, 'NL-9', 'auto', '')
+                self.assertEqual((auto_archive['kind'], auto_archive['provider']), ('archive', 'custom'))
+                self.assertTrue(load.call_args.kwargs['offline'])
+                self.assertEqual(select_route(root, 'DS-1', 'auto', '')['provider'], 'maa')
+            with patch('maa_planner.navigation_catalog._request') as network:
+                self.assertEqual(select_route(root, '1-7', 'auto', ''), {'provider': 'maa', 'code': '1-7'})
+                network.assert_not_called()
+
     def test_paid_panel_handoff_only_reads_target_and_proxy(self):
         guards = fight_panel_tasks('XX-3')
         self.assertEqual(set(guards), {'StageBegin', 'LastBattleStageName', 'XX-3'})
