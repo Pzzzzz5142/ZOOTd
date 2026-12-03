@@ -187,6 +187,21 @@ def normal_fire_deficits(problem, selected, fire_routes, *, targets=None):
     return deficits
 
 
+def _is_normal_healer(behavior):
+    return behavior.get('damage_type_normal', behavior['damage_type']) == 'healing'
+
+
+def _is_ramp_permanent_healer(behavior):
+    return (behavior['damage_type'] == 'healing'
+            and not _is_normal_healer(behavior)
+            and bool(behavior.get('permanent_after_activations')))
+
+
+def _is_dp_profile(profile):
+    behavior = profile['row']['behavior']
+    return behavior['mode'] == 'cost' or bool(behavior.get('generates_dp', False))
+
+
 def assess_formation(problem, formation):
     """Common admission and heuristic metrics, independent of strategy scores."""
     _require(type(formation.retire_dp) is bool
@@ -209,19 +224,25 @@ def assess_formation(problem, formation):
                      and p['row']['block_count_normal'] >= 1 and p['row']['block_count_skill'] >= 2
                      and behavior['mode'] != 'cost', 'Unsupported blocker profile')
         elif item.role == 'healer':
-            _require(behavior.get('damage_type_normal', behavior['damage_type']) == 'healing',
+            _require(_is_normal_healer(behavior) or _is_ramp_permanent_healer(behavior),
                      'Unsupported healer profile')
         elif item.role == 'damage':
-            _require(behavior['damage_type'] != 'healing' and behavior['mode'] != 'cost',
+            _require(behavior['damage_type'] != 'healing'
+                     and behavior.get('damage_type_normal') != 'healing'
+                     and behavior['mode'] != 'cost',
                      'Unsupported damage profile')
         else:
-            _require(behavior['mode'] == 'cost', 'Unsupported DP profile')
+            _require(behavior['mode'] == 'cost' or behavior.get('generates_dp', False),
+                     'Unsupported DP profile')
         selected.append((p, item))
         occupied.add(item.point)
         used.add(p['oper']['name'])
     _require(not formation.retire_dp or (len(formation.placements) == problem.capacity + 1
              and sum(item.role == 'dp' for _, item in selected) == 1),
              'Opening DP retirement requires exactly one extra DP unit')
+    normal_healers = [(p, item) for p, item in selected
+                      if item.role == 'healer' and _is_normal_healer(p['row']['behavior'])]
+    normal_heal = set().union(*(_footprint(p, item.point, item.facing) for p, item in normal_healers))
     heal = set().union(*(_footprint(p, item.point, item.facing)
                          for p, item in selected if item.role == 'healer'))
     requirements = []
@@ -229,9 +250,11 @@ def assess_formation(problem, formation):
         if item.role == 'blocker':
             need = blocker_healing_need(p, item.point, problem.paths, problem.spawns)
             requirements.append(dict(need, name=p['oper']['name'], location=list(item.point)))
-            _require(not need['required'] or item.point in heal, 'Blocker lacks normal healing coverage')
+            if need['required']:
+                _require(need.get('healable', True), 'Unhealable blocker lacks sufficient self-healing')
+                _require(item.point in normal_heal, 'Blocker lacks normal healing coverage')
         elif item.role == 'damage':
-            _require(item.point in heal, 'Damage placement lacks normal healing coverage')
+            _require(bool(normal_healers) and item.point in heal, 'Damage placement lacks normal healing coverage')
     fire_targets = required_normal_fire_targets(problem, [
         (p, item.point) for p, item in selected if item.role == 'blocker'])
     fire_routes = set(fire_targets)
@@ -255,11 +278,13 @@ def assess_formation(problem, formation):
         count = sum(s['count'] for s in route_spawns)
         value = control = 0
         for p, item in selected:
-            if item.role not in ('damage', 'blocker'):
+            is_persistent_combat_dp = (item.role == 'dp' and not formation.retire_dp
+                                       and p['row']['behavior']['mode'] != 'cost')
+            if item.role not in ('damage', 'blocker') and not is_persistent_combat_dp:
                 continue
             contact = (len(_footprint(p, item.point, item.facing) & terminal)
                        if _can_hit_route(p, path, normal_only=True) else 0)
-            contact += .35 * (len(_footprint(p, item.point, item.facing, skill=True) & terminal)
+            contact += .35 * (len(_footprint(p, item.point, item.facing, skill=True, tiles=problem.tiles) & terminal)
                               if _can_hit_route(p, path, normal_only=False) else 0)
             row = _profile_row(p, problem.tiles, item.point)
             value += sum(s['count'] * _damage_rate(p, s['enemy_id'], problem.horizon, row=row)
@@ -297,10 +322,13 @@ def blocker_healing_need(profile, point, paths, spawns):
                     for m in profile['row']['matchups'] if m['enemy_id'] in enemies), default=0)
     recovery = profile['row']['self_heal_per_second_skill']
     return {'required': recovery <= 0 or pressure > recovery,
+            'healable': profile['row']['behavior'].get('healable', True),
             'self_heal_per_second_skill': recovery, 'modeled_peak_physical_dps': pressure}
 
 
-def _footprint(profile, point, facing, *, skill=False):
+def _footprint(profile, point, facing, *, skill=False, tiles=None):
+    if skill and profile['row']['behavior'].get('global_skill_range') and tiles is not None:
+        return set(tiles)
     offsets = profile['skill_offsets' if skill else 'normal_offsets']
     return {(point[0] + dx, point[1] + dy) for dx, dy in
             (_rotate(offset, facing) for offset in offsets)}
@@ -322,6 +350,16 @@ def terminal_formation(problem, decisions):
     paths, spawns, mechanics = problem.paths, problem.spawns, problem.mechanics
     horizon, capacity = problem.horizon, problem.capacity
     selected, occupied, used = [], set(devices), set()
+
+    fp_cache = {}
+
+    def footprint(profile, point, facing, *, skill=False):
+        key = (id(profile), point, facing, skill)
+        cached = fp_cache.get(key)
+        if cached is None:
+            cached = _footprint(profile, point, facing, skill=skill, tiles=tiles)
+            fp_cache[key] = cached
+        return cached
 
     def available(profile):
         return profile['oper']['name'] not in used
@@ -353,8 +391,8 @@ def terminal_formation(problem, decisions):
         deduped, seen = [], set()
         for value, p, cell, direction in ranked:
             key = (p['oper']['name'], p['oper']['skill'], cell,
-                   frozenset(_footprint(p, cell, direction)),
-                   frozenset(_footprint(p, cell, direction, skill=True)))
+                   frozenset(footprint(p, cell, direction)),
+                   frozenset(footprint(p, cell, direction, skill=True)))
             if key not in seen:
                 seen.add(key)
                 deduped.append((value, p, cell, direction))
@@ -374,8 +412,16 @@ def terminal_formation(problem, decisions):
         _, profile, cell, direction = decisions.pick(unique)
         return profile, cell, direction
 
+    rate_cache = {}
+
     def damage_rate(profile, eid, *, cell=None):
-        return _damage_rate(profile, eid, horizon, row=_profile_row(profile, tiles, cell))
+        row = _profile_row(profile, tiles, cell)
+        key = (id(row), eid)
+        cached = rate_cache.get(key)
+        if cached is None:
+            cached = _damage_rate(profile, eid, horizon, row=row)
+            rate_cache[key] = cached
+        return cached
 
     # Cover all blockable final approaches, rather than placing one defender per
     # spawn/route ID. A single choke can service many routes to the same goal.
@@ -385,7 +431,7 @@ def terminal_formation(problem, decisions):
                 and p['row']['block_count_skill'] >= 2
                 and p['row']['behavior'].get('ground_block', True)
                 and p['row']['behavior']['mode'] != 'cost']
-    dp_pool = [p for p in profiles if p['row']['behavior']['mode'] == 'cost']
+    dp_pool = [p for p in profiles if _is_dp_profile(p)]
     min_dp_cost = min((p['cost'] for p in dp_pool), default=0)
     weights = {r: sum(s['count'] for s in spawns if s['route_index'] == r) for r in paths}
     _require(type(capacity) is int and capacity >= 3, 'Generator needs at least three deployment slots')
@@ -410,11 +456,14 @@ def terminal_formation(problem, decisions):
             intercepted = {r for r in needed if cell in paths[r]['terminal'][-3:]}
             if not intercepted:
                 return 0
+            if (not p['row']['behavior'].get('healable', True)
+                    and blocker_healing_need(p, cell, paths, spawns)['required']):
+                return 0
             row = _profile_row(p, tiles, cell)
             survival = (row['attributes']['maxHp'][0] / 2000 + row['attributes']['def'][0] / 500
                         + row['self_heal_per_second_skill'] / 150)
-            normal = _footprint(p, cell, direction)
-            cover = _footprint(p, cell, direction, skill=True)
+            normal = footprint(p, cell, direction)
+            cover = footprint(p, cell, direction, skill=True)
             damage = sum(damage_rate(p, s['enemy_id'], cell=cell) * (
                          min(3, len(normal & paths[s['route_index']]['cells']))
                          + .35 * min(3, len(cover & paths[s['route_index']]['cells'])))
@@ -425,37 +474,42 @@ def terminal_formation(problem, decisions):
         needed -= {r for r in needed if cell in paths[r]['terminal'][-3:]}
         _require(len(selected) <= capacity - 2, 'Too many independent approaches for the supported formation')
 
-    healer_pool = [p for p in profiles if p['position_type'] == 'RANGED'
-                   and p['row']['behavior'].get('damage_type_normal', p['row']['behavior']['damage_type']) == 'healing']
-    ranged = [p for p in profiles if p['position_type'] == 'RANGED'
-              and p['row']['behavior']['damage_type'] not in ('healing',)
-              and p['row']['behavior']['mode'] != 'cost']
-    # Melee units that cannot block ground enemies still deal damage from melee
-    # tiles; keep them out of the blocker role while allowing damage placement.
-    melee_damage = [p for p in profiles if p['position_type'] == 'MELEE'
-                    and not p['row']['behavior'].get('ground_block', True)
-                    and p['row']['behavior']['damage_type'] not in ('healing',)
-                    and p['row']['behavior']['mode'] != 'cost']
-    damage_pool = ranged + melee_damage
-    fire_targets = required_normal_fire_targets(problem, [
-        (x['profile'], x['point']) for x in selected if x['role'] == 'blocker'])
-    fire_routes = set(fire_targets)
     # The opening DP unit can retire after paying for the main formation. Its
     # deployment slot must not permanently displace a required damage unit.
     remaining = capacity - len(selected)
     healing_slots = 2 if remaining >= 4 else 1
+    healer_pool = [p for p in profiles if p['position_type'] == 'RANGED'
+                   and (_is_normal_healer(p['row']['behavior'])
+                        or (healing_slots >= 2 and _is_ramp_permanent_healer(p['row']['behavior'])))]
+    ranged = [p for p in profiles if p['position_type'] == 'RANGED'
+              and p['row']['behavior']['damage_type'] not in ('healing',)
+              and p['row']['behavior'].get('damage_type_normal') != 'healing'
+              and not _is_dp_profile(p)]
+    # Melee units that cannot block ground enemies, or only block one enemy,
+    # still deal damage from melee tiles without taking the main blocker role.
+    melee_damage = [p for p in profiles if p['position_type'] == 'MELEE'
+                    and (not p['row']['behavior'].get('ground_block', True)
+                         or p['row']['block_count_skill'] < 2)
+                    and p['row']['behavior']['damage_type'] not in ('healing',)
+                    and p['row']['behavior'].get('damage_type_normal') != 'healing'
+                    and not _is_dp_profile(p)]
+    damage_pool = ranged + melee_damage
+    fire_targets = required_normal_fire_targets(problem, [
+        (x['profile'], x['point']) for x in selected if x['role'] == 'blocker'])
+    fire_routes = set(fire_targets)
     damage_slots = min(3, remaining - healing_slots,
                        len({p['oper']['name'] for p in damage_pool if available(p)}))
     _require(damage_slots >= 1, 'No deployment slot remains for normal damage')
 
     def fire_score(p, cell, direction, *, marginal=True):
-        normal, active = _footprint(p, cell, direction), _footprint(p, cell, direction, skill=True)
+        normal = footprint(p, cell, direction)
+        active = footprint(p, cell, direction, skill=True)
         result = 0
         for spawn in spawns:
             route = paths[spawn['route_index']]
             terminal = set(route['terminal'][-4:])
             existing = sum(bool(_can_hit_route(x['profile'], route, normal_only=True)
-                                and _footprint(x['profile'], x['point'], x['facing']) & terminal)
+                                and footprint(x['profile'], x['point'], x['facing']) & terminal)
                            for x in selected if x['role'] == 'damage') if marginal else 0
             # Skill downtime cannot replace basic coverage at the blue gate.
             contact = ((len(normal & terminal) if _can_hit_route(p, route, normal_only=True) else 0)
@@ -471,7 +525,7 @@ def terminal_formation(problem, decisions):
                          and mechanics[s['enemy_id']].get('kind') == 'matrix'} for r in fire_routes}
     for p, cell, direction in candidates(damage_pool):
         damage_cells[cell] = max(damage_cells.get(cell, 0), fire_score(p, cell, direction, marginal=False))
-        cover = _footprint(p, cell, direction)
+        cover = footprint(p, cell, direction)
         for r in fire_routes:
             if not _can_hit_route(p, paths[r], normal_only=True):
                 continue
@@ -484,51 +538,97 @@ def terminal_formation(problem, decisions):
             by_name = by_route.setdefault(r, {})
             name = p['oper']['name']
             by_name[name] = max(by_name.get(name, 0), potential)
-    heal_candidates = [(p, cell, direction, _footprint(p, cell, direction))
-                       for p, cell, direction in candidates(healer_pool)]
+    # Deduplicate identical (operator, tile, normal-range footprint, healer-kind)
+    # placements, keeping the highest healing throughput to avoid symmetric/skill
+    # blowup when searching multi-medic networks.
+    best_heal_by_key = {}
+    for p, cell, direction in candidates(healer_pool):
+        fp = footprint(p, cell, direction)
+        is_norm = _is_normal_healer(p['row']['behavior'])
+        row = _profile_row(p, tiles, cell)
+        hval = row['healing_per_second_skill_per_target'] * row['healing_target_limit_skill']
+        hkey = (p['oper']['name'], cell, frozenset(fp), is_norm)
+        prev = best_heal_by_key.get(hkey)
+        if prev is None or hval > prev[5]:
+            best_heal_by_key[hkey] = (p, cell, direction, fp, is_norm, hval, p['oper']['name'])
+    heal_candidates = list(best_heal_by_key.values())
     healing_requirements = [{**blocker_healing_need(x['profile'], x['point'], paths, spawns),
                              'name': x['profile']['oper']['name'], 'location': list(x['point'])}
                             for x in selected if x['role'] == 'blocker']
     must_heal = {tuple(x['location']) for x in healing_requirements if x['required']}
+    sorted_damage_cells = sorted(((v, cell) for cell, v in damage_cells.items()), reverse=True)
+    fire_cell_set = set(fire_cells)
     networks = itertools.combinations(heal_candidates, healing_slots)
     ranked_networks = []
     for network in networks:
-        names = {h[0]['oper']['name'] for h in network}
-        cells = {h[1] for h in network}
-        if len(names) != healing_slots or len(cells) != healing_slots:
+        if healing_slots == 2:
+            h0, h1 = network
+            if h0[6] == h1[6] or h0[1] == h1[1]:
+                continue
+            if not (h0[4] or h1[4]):
+                continue
+            if must_heal:
+                if h0[4] and h1[4]:
+                    if not must_heal <= (h0[3] | h1[3]):
+                        continue
+                elif h0[4]:
+                    if not must_heal <= h0[3]:
+                        continue
+                elif not must_heal <= h1[3]:
+                    continue
+            cells = {h0[1], h1[1]}
+            coverage = h0[3] | h1[3]
+            heal_sum = h0[5] + h1[5]
+        else:
+            h0 = network[0]
+            if not h0[4] or not must_heal <= h0[3]:
+                continue
+            cells = {h0[1]}
+            coverage = h0[3]
+            heal_sum = h0[5]
+        useful_sum, useful_cnt = 0.0, 0
+        for v, cell in sorted_damage_cells:
+            if cell in coverage and cell not in cells:
+                useful_sum += v
+                useful_cnt += 1
+                if useful_cnt == damage_slots:
+                    break
+        if useful_cnt < damage_slots:
             continue
-        coverage = set().union(*(h[3] for h in network))
-        if not must_heal <= coverage:
-            continue
-        useful = sorted((v for cell, v in damage_cells.items() if cell in coverage - cells), reverse=True)
-        if len(useful) < damage_slots:
-            continue
-        value = sum(useful[:damage_slots]) + sum(_profile_row(h[0], tiles, h[1])['healing_per_second_skill_per_target']
-                    * _profile_row(h[0], tiles, h[1])['healing_target_limit_skill'] for h in network)
+        value = useful_sum + heal_sum
         # Do not choose a medic network that strands the only adequate normal
         # fire outside healing. This remains an optimistic placement bound;
         # distinct operators and the final damage gate are checked afterwards.
-        potentials = {}
-        for r in fire_routes:
-            by_name = {}
-            for cell in coverage - cells:
-                for name, potential in fire_cells.get(cell, {}).get(r, {}).items():
-                    by_name[name] = max(by_name.get(name, 0), potential)
-            # Distinct damage operators can contribute together. Reusing one
-            # exceptional profile at many tiles must not dominate this bound.
-            potentials[r] = sum(sorted(by_name.values(), reverse=True)[:damage_slots])
-        network_score = (min(potentials.values(), default=1),
-                         sum(weights[r] * v for r, v in potentials.items()), value)
-        ranked_networks.append((network_score, network))
-        ranked_networks.sort(key=lambda item: item[0], reverse=True)
-        del ranked_networks[decisions.branch_width:]
+        if fire_routes:
+            active_fire = (coverage & fire_cell_set) - cells
+            potentials = {}
+            for r in fire_routes:
+                by_name = {}
+                for cell in active_fire:
+                    routes_at = fire_cells[cell].get(r)
+                    if routes_at:
+                        for name, potential in routes_at.items():
+                            prev_p = by_name.get(name, 0)
+                            if potential > prev_p:
+                                by_name[name] = potential
+                # Distinct damage operators can contribute together. Reusing one
+                # exceptional profile at many tiles must not dominate this bound.
+                potentials[r] = sum(sorted(by_name.values(), reverse=True)[:damage_slots])
+            network_score = (min(potentials.values(), default=1),
+                             sum(weights[r] * v for r, v in potentials.items()), value)
+        else:
+            network_score = (1, 0, value)
+        if len(ranked_networks) < decisions.branch_width or network_score > ranked_networks[-1][0]:
+            ranked_networks.append((network_score, network))
+            ranked_networks.sort(key=lambda item: item[0], reverse=True)
+            del ranked_networks[decisions.branch_width:]
     _require(bool(ranked_networks), 'No normal healing coverage network for blockers and ranged damage')
     # Stable ordering preserves the baseline's first maximum on score ties.
     ranked_networks.sort(key=lambda item: item[0], reverse=True)
     _, best_network = decisions.pick(ranked_networks)
-    for p, cell, direction, _ in best_network:
-        choose(p, cell, direction, 'healer')
-    healing = set().union(*(_footprint(x['profile'], x['point'], x['facing'])
+    for item in best_network:
+        choose(item[0], item[1], item[2], 'healer')
+    healing = set().union(*(footprint(x['profile'], x['point'], x['facing'])
                            for x in selected if x['role'] == 'healer'))
 
     # Complete required normal fire before maximizing marginal damage scores.
@@ -544,7 +644,7 @@ def terminal_formation(problem, decisions):
                     value += weights[r] * min(min(1, matrix_contact_damage(
                         problem, p, cell, direction, r, eid) / amount) for eid, amount in missing.items())
                 elif (need['coverage_missing'] and _can_hit_route(p, paths[r], normal_only=True)
-                      and _footprint(p, cell, direction) & fire_targets[r]):
+                      and footprint(p, cell, direction) & fire_targets[r]):
                     value += weights[r]
             return value
         profile, cell, direction = best(damage_pool, lambda p, cell, direction:
@@ -552,15 +652,19 @@ def terminal_formation(problem, decisions):
             priority=fire_priority)
         choose(profile, cell, direction, 'damage')
     if dp_pool and len(selected) <= capacity:
-        # A DP unit has no facing-sensitive tactical score. Prefer an inward
-        # gesture over the old alphabetical Up tie-break at the map's edge.
+        # A pure DP unit has no facing-sensitive tactical score; prefer inward
+        # placement. Combat DP units also reward covering active routes.
         xmax, ymax = max(x for x, y in tiles), max(y for x, y in tiles)
         def inward_margin(cell, direction):
             return {'Right': xmax-cell[0], 'Left': cell[0],
                     'Down': ymax-cell[1], 'Up': cell[1]}[direction]
-        profile, cell, direction = best(dp_pool, lambda p, cell, direction:
-            1000 - sum(weights[r] for r in paths if cell in paths[r]['terminal']) - p['cost']
-            + .001 * inward_margin(cell, direction))
+        def dp_score(p, cell, direction):
+            base_val = (1000 - sum(weights[r] for r in paths if cell in paths[r]['terminal'])
+                        - p['cost'] + .001 * inward_margin(cell, direction))
+            if p['row']['behavior']['mode'] != 'cost':
+                base_val += min(50., fire_score(p, cell, direction, marginal=False) / 500.)
+            return base_val
+        profile, cell, direction = best(dp_pool, dp_score)
         choose(profile, cell, direction, 'dp')
 
     # A blocker or an expanded skill range cannot satisfy independent fire.

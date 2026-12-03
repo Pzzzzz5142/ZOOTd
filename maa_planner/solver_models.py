@@ -91,28 +91,58 @@ def _summary(behavior):
         chips.append('%d 段' % behavior['hits'])
     if behavior['mode'] == 'cost':
         chips.append('回费 +' + _value(behavior.get('cost_gain', 0)))
-    elif behavior['damage_type'] == 'healing':
+    elif behavior.get('generates_dp'):
+        if behavior.get('cost_gain'):
+            chips.append('战斗回费 +' + _value(behavior['cost_gain']))
+        else:
+            chips.append('攻击回费')
+    if behavior['damage_type'] == 'healing':
         chips.append('治疗目标 %d' % behavior['targets'])
-    elif behavior.get('targets', 1) > 1:
+    elif behavior['mode'] != 'cost' and behavior.get('targets', 1) > 1:
         chips.append('目标 %d' % behavior['targets'])
-    if behavior.get('interval_add'):
+    if behavior.get('interval_override') is not None:
+        chips.append('固定间隔 ' + _value(behavior['interval_override']) + 's')
+    elif behavior.get('interval_scale', 1) != 1:
+        chips.append('攻击间隔 ×' + _value(behavior['interval_scale']))
+    elif behavior.get('interval_add'):
         chips.append('攻击间隔 %+gs' % behavior['interval_add'])
     if behavior.get('speed_add'):
         chips.append('攻击速度 %+g' % behavior['speed_add'])
     if behavior.get('block_add'):
         chips.append('阻挡 %+d' % behavior['block_add'])
     if behavior.get('ammo'):
-        chips.append('弹药 %d' % behavior['ammo'])
+        ammo_text = '弹药 %d' % behavior['ammo']
+        if behavior.get('ammo_per_attack', 1) > 1:
+            ammo_text += '（每击 %d 发）' % behavior['ammo_per_attack']
+        chips.append(ammo_text)
     if behavior.get('flat_penetration'):
         chips.append('无视法抗 ' + _value(behavior['flat_penetration']))
     if behavior.get('self_heal_ratio'):
         chips.append('自回 %.0f%% 最大生命/秒' % (behavior['self_heal_ratio'] * 100))
+    elif behavior.get('self_heal_per_hit'):
+        chips.append('每击自回 ' + _value(behavior['self_heal_per_hit']))
+    if behavior.get('healing_per_sec_ratio'):
+        chips.append('每秒治疗 %g%% 攻击力' % (behavior['healing_per_sec_ratio'] * 100))
     if behavior['mode'] == 'duration' and behavior.get('duration', 0) > 0:
         chips.append('持续 ' + _value(behavior['duration']) + 's')
+    if behavior.get('permanent_after_activations'):
+        chips.append('第 %d 次起永续' % behavior['permanent_after_activations'])
+    if behavior.get('global_skill_range'):
+        chips.append('全图技能')
+    if behavior.get('trait_ramp'):
+        chips.append('特性蓄力')
+    if behavior.get('necrosis_ratio') or behavior.get('necrosis_atk_ratio'):
+        chips.append('凋亡损伤')
+    if behavior.get('air_target_normal'):
+        chips.append('常态对空')
+    elif behavior.get('air_target_skill'):
+        chips.append('技能对空')
     if behavior.get('normal_attack') is False:
         chips.append('通常不攻击')
     if behavior.get('ground_block') is False:
         chips.append('不阻挡地面')
+    if behavior.get('healable') is False:
+        chips.append('不可被治疗')
     if behavior.get('passive'):
         chips.append('被动')
     elif behavior.get('automatic'):
