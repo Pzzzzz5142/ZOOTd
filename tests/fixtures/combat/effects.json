@@ -45,6 +45,40 @@
         }
       ]
     },
+    "ep_break_dark_enemy": {
+      "templateKey": "ep_break_dark_enemy",
+      "isDurableBuff": false,
+      "attributes": {
+        "abnormalFlags": null,
+        "abnormalImmunes": null,
+        "abnormalAntis": null,
+        "abnormalCombos": null,
+        "abnormalComboImmunes": null,
+        "attributeModifiers": null
+      },
+      "blackboard": [
+        {
+          "key": "atk_down",
+          "value": -0.5,
+          "valueStr": null
+        },
+        {
+          "key": "duration",
+          "value": 15.0,
+          "valueStr": null
+        },
+        {
+          "key": "damage",
+          "value": 800.0,
+          "valueStr": null
+        },
+        {
+          "key": "interval",
+          "value": 1.0,
+          "valueStr": null
+        }
+      ]
+    },
     "c2e_cold[debuff]": {
       "templateKey": "empty",
       "isDurableBuff": false,
@@ -122,6 +156,13 @@
       "enemyElementBreakDuration": 8.0,
       "elementBuffs": [
         "ep_break_water"
+      ]
+    },
+    "DARK": {
+      "elementBreakDuration": 15.0,
+      "enemyElementBreakDuration": 15.0,
+      "elementBuffs": [
+        "ep_break_dark"
       ]
     }
   }

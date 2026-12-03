@@ -18,7 +18,7 @@ from .battle_search import (SearchProblem, _can_hit_route, _footprint, assess_fo
                             blocker_healing_need, opening_spawn_eta, passive_dp_budget)
 from .battle_strategies import SearchBudget, get_strategy, run_search
 
-GENERATOR_VERSION = 10
+GENERATOR_VERSION = 11
 MODELED_TILE_EFFECTS = ('tile_act56side_dream_road', 'tile_act56side_dream_wall')
 
 

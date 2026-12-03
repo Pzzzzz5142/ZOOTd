@@ -357,6 +357,97 @@ class GeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(BattleSolverError, 'Conditional wave branches'):
             self.generate()
 
+    def test_global_skill_range_scores_all_routes_without_cheating_normal_fire(self):
+        # Put a flyer on route 1 whose terminal is outside Caster's 1-tile normal range.
+        self.graph['enemies']['flyer'] = {
+            'id': 'flyer', 'name': 'Flyer', 'motion': 'FLY',
+            'attributes': {'maxHp': 3000, 'atk': 200, 'def': 100, 'magicResistance': 0,
+                           'moveSpeed': 1.0, 'baseAttackTime': 2.0, 'attackSpeed': 100.0},
+            'skills': None, 'talent_blackboard': None}
+        self.graph['routes'].append({'index': 1, 'motion_mode': 'FLY', 'start': [0, 0], 'end': [5, 1],
+                                     'checkpoints': []})
+        self.graph['spawns'].append({'enemy_id': 'flyer', 'route_index': 1, 'count': 1,
+                                     'wave': 0, 'fragment': 0, 'pre_delay': 5.0, 'interval': 1.0, 'raw': {}})
+        self.profiles[1]['normal_offsets'] = [[0, 0]]
+        self.profiles[1]['skill_offsets'] = [[0, 0]]
+        self.profiles[1]['row']['behavior'].update(
+            global_skill_range=True, air_target_normal=True, air_target_skill=True)
+        self.profiles[1]['row']['matchups'].append({
+            'enemy_id': 'flyer', 'duel': {'damage': 3000, 'kill_time': 2},
+            'rotation': {'average_dps': 800, 'effects': {}}})
+        # Global skill range must NOT satisfy required normal fire at the flying blue gate.
+        with self.assertRaisesRegex(BattleSolverError, 'healing|normal'):
+            self.generate()
+        # Removing the flying route lets global skill range score route 0 even from an off-route tile.
+        self.graph['routes'].pop()
+        self.graph['spawns'].pop()
+        result = self.generate()
+        self.assertGreater(result['generation']['metrics']['route_damage_scores']['0'], 0)
+
+    def test_combat_dp_unit_enters_dp_pool_and_prefers_covering_active_routes(self):
+        self.graph['options']['characterLimit'] = 4
+        combat_dp = profile('Special', 'blocker', [[0, 0], [1, 0], [2, 0]])
+        combat_dp['row']['block_count_normal'] = 1
+        combat_dp['row']['block_count_skill'] = 1
+        combat_dp['row']['behavior'].update(mode='duration', generates_dp=True)
+        combat_dp['row']['matchups'][0]['duel'] = {'damage': 2000, 'kill_time': 4}
+        combat_dp['row']['matchups'][0]['rotation']['average_dps'] = 500
+        self.profiles.append(combat_dp)
+        result = self.generate()
+        dp_choice = next(c for c in result['generation']['choices'] if c['role'] == 'dp')
+        self.assertEqual(dp_choice['name'], 'Special')
+        self.assertFalse(result['generation']['opening_dp_retired'])
+        # Non-retired combat DP contributes to route score, and is NOT placed in damage role.
+        self.assertGreater(result['generation']['metrics']['total_route_damage_score'], 0)
+
+    def test_ramp_permanent_healer_is_admitted_only_as_second_medic_not_sole_healer(self):
+        # Sole healer with permanent_after_activations=2 and non-healing normal attack must fail.
+        self.profiles[2]['row']['behavior'].update(
+            damage_type='healing', damage_type_normal='arts', permanent_after_activations=2)
+        with self.assertRaisesRegex(BattleSolverError, 'healing'):
+            self.generate()
+        # With capacity >= 5 (healing_slots=2) and one normal healer covering blockers,
+        # the ramp-permanent healer is admitted as the second medic.
+        self.graph['options']['characterLimit'] = 5
+        self.catalog = OperatorCatalog([
+            OperatorIdentity(n, n, {1: n + '_s1'})
+            for n in ('Guard', 'Caster', 'Medic', 'Special', 'Medic2')])
+        self.box.operators['Medic2'] = Operator('Medic2', 2, 70, 1, 7, {'Medic2_s1': SkillProgress(0)}, {})
+        self.chars['Medic2'] = {'name': 'Medic2', 'position': 'RANGED'}
+        normal_medic = profile('Medic2', 'healer', [[x, y] for x in range(-3, 4) for y in range(-2, 3)])
+        self.profiles.append(normal_medic)
+        result = self.generate()
+        healers = {c['name'] for c in result['generation']['choices'] if c['role'] == 'healer'}
+        self.assertEqual(healers, {'Medic', 'Medic2'})
+
+    def test_one_block_melee_dps_and_unhealable_blocker_constraints(self):
+        self.graph['options']['characterLimit'] = 4
+        duelist = profile('Special', 'blocker', [[0, 0], [1, 0], [2, 0]])
+        duelist['row']['block_count_normal'] = 1
+        duelist['row']['block_count_skill'] = 1
+        duelist['row']['matchups'][0]['duel'] = {'damage': 100000, 'kill_time': 1}
+        duelist['row']['matchups'][0]['rotation']['average_dps'] = 100000
+        self.profiles.append(duelist)
+        result = self.generate()
+        choices = {c['name']: c['role'] for c in result['generation']['choices']}
+        self.assertEqual(choices.get('Special'), 'damage')
+
+        # Unhealable blocker: self-heal suffices when pressure==0 (no medic required),
+        # but shortfall fails closed even if placed inside a medic's range.
+        guard = self.profiles[0]
+        guard['row']['behavior']['healable'] = False
+        guard['row']['self_heal_per_second_skill'] = 100.
+        paths = terminal_paths(self.graph, self.graph['spawns'])
+        need_ok = blocker_healing_need(guard, (3, 1), paths, self.graph['spawns'])
+        self.assertFalse(need_ok['required'])
+        self.assertFalse(need_ok['healable'])
+        guard['row']['matchups'][0]['max_stacks_incoming_physical_dps'] = 500.
+        need_bad = blocker_healing_need(guard, (3, 1), paths, self.graph['spawns'])
+        self.assertTrue(need_bad['required'])
+        self.assertFalse(need_bad['healable'])
+        with self.assertRaisesRegex(BattleSolverError, 'coverage'):
+            self.generate()
+
 
 if __name__ == '__main__':
     unittest.main()

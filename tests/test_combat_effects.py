@@ -23,7 +23,7 @@ def enemy(**attrs):
     return {'id': 'synthetic', 'motion': 'WALK', 'level_type': 'NORMAL', 'attributes': {
         'maxHp': 1000000, 'def': 0, 'magicResistance': 0, 'epResistance': 0,
         'epDamageResistance': 0, 'stunImmune': False, 'frozenImmune': False,
-        'silenceImmune': False, 'levitateImmune': False, 'massLevel': 1, **attrs}}
+        'silenceImmune': False, 'levitateImmune': False, 'fearedImmune': False, 'massLevel': 1, **attrs}}
 
 
 def clementia():
@@ -41,12 +41,19 @@ class EffectTests(unittest.TestCase):
         value = rules()
         self.assertEqual((value['erosion_damage'], value['erosion_defense_loss'], value['erosion_cooldown']),
                          (5000, 120, 8))
+        self.assertEqual((value['necrosis_damage'], value['necrosis_interval'],
+                          value['necrosis_duration'], value['necrosis_atk_down'], value['necrosis_cooldown']),
+                         (800, 1, 15, -.5, 15))
         self.assertEqual((value['cold_attack_speed'], value['frozen_resistance']), (-30, -15))
         fixture = rules_fixture()
         fixture['buff_table']['unrelated_future_buff'] = {}
         self.assertEqual(effect_rules(fixture['buff_table'], fixture['ep_breakbuff_table']), value)
         fixture['buff_table']['ep_break_water_enemy']['attributes']['attributeModifiers'][0]['formulaItem'] = 'SCALER'
         with self.assertRaisesRegex(BattleSolverError, 'defense modifier'):
+            effect_rules(fixture['buff_table'], fixture['ep_breakbuff_table'])
+        fixture = rules_fixture()
+        fixture['buff_table']['ep_break_dark_enemy']['isDurableBuff'] = True
+        with self.assertRaisesRegex(BattleSolverError, 'necrosis buff semantics'):
             effect_rules(fixture['buff_table'], fixture['ep_breakbuff_table'])
         fixture = rules_fixture()
         fixture['buff_table']['c2e_freeze']['attributes']['attributeModifiers'][0]['value'] = 100
@@ -174,6 +181,79 @@ class EffectTests(unittest.TestCase):
         assumed = duel(*args, horizon=5, effect_rules=rules(), conditions=('target_in_glide_sweep',))
         self.assertEqual(base['effects']['movement_stopped_seconds'], 0)
         self.assertEqual(assumed['effects']['movement_stopped_seconds'], 5)
+
+    def test_necrosis_buildup_ticks_cooldown_and_reborn_cancellation(self):
+        state = TargetEffects(enemy(epResistance=50), rules())
+        self.assertFalse(state.feed_necrosis(1000, 0))
+        self.assertTrue(state.feed_necrosis(1000, 1))
+        self.assertTrue(state.necrosis_active(15.5))
+        self.assertFalse(state.feed_necrosis(10000, 15.5))
+        self.assertFalse(state.necrosis_active(16))
+        self.assertTrue(state.feed_necrosis(2000, 16))
+        state.reborn(17)
+        self.assertFalse(state.necrosis_active(17))
+        self.assertEqual(state.necrosis, 0)
+
+        # Pending necrosis elemental ticks from life 1 do not bleed across reborn.
+        nymph_level = {'skillType': 'MANUAL', 'duration': -1., 'spData': {
+            'spType': 'INCREASE_WITH_TIME', 'initSp': 12, 'spCost': 12, 'maxChargeTime': 2},
+            'blackboard': [{'key': k, 'value': v} for k, v in {
+                'atk_scale': 4., 'ep_damage_ratio': .25, 'fear': 5.}.items()]}
+        nymph = skill_behavior('skchr_nymph_2', nymph_level, {'profession': 'CASTER'})
+        res = duel(dict(fighter(), atk=1000), nymph, enemy(maxHp=100000), {'kind': 'ordinary'},
+                   horizon=5.5, effect_rules=rules())
+        self.assertEqual(res['effects']['necrosis_bursts'], [0])
+        # 5 ticks of 800 elemental damage at t=1,2,3,4,5 plus fear applied at t=0.
+        self.assertEqual(res['damage_by_type']['elemental'], 4000)
+        self.assertEqual(res['effects']['fear_seconds'], 5)
+
+        reviving = duel(dict(fighter(), atk=1000), nymph, enemy(maxHp=4500),
+                        {'kind': 'reviving', 'revive_ratio': 1., 'revive_delay': 0.5},
+                        horizon=2.5, effect_rules=rules())
+        self.assertEqual(reviving['revives'], 1)
+        # First hit at t=0 triggers burst (4000 arts); tick at t=1 kills life 1 (500 elemental)
+        # and triggers reborn, cancelling all remaining necrosis ticks from life 1.
+        self.assertEqual(reviving['damage_by_type']['elemental'], 500)
+
+    def test_fear_checks_immunity_and_does_not_claim_stopped_movement(self):
+        state = TargetEffects(enemy(), rules())
+        self.assertTrue(state.apply('fear', 0, 5))
+        rep = state.report(6)
+        self.assertEqual(rep['fear_seconds'], 5)
+        self.assertEqual(rep['attack_disabled_seconds'], 5)
+        self.assertEqual(rep['unblockable_seconds'], 5)
+        self.assertEqual(rep['movement_delay_equivalent_seconds'], 5)
+        self.assertEqual(rep['movement_stopped_seconds'], 0)
+        self.assertFalse(TargetEffects(enemy(fearedImmune=True), rules()).apply('fear', 0, 5))
+        missing = TargetEffects(enemy(fearedImmune=None), rules())
+        self.assertFalse(missing.apply('fear', 0, 5))
+        self.assertIn('control:missing_fearedImmune', missing.report(5)['unknown'])
+
+    def test_virtuosa_s1_skips_during_burst_and_s3_applies_periodic_necrosis_aura(self):
+        s1_lv = {'skillType': 'AUTO', 'duration': -1., 'spData': {
+            'spType': 'INCREASE_WITH_TIME', 'initSp': 18, 'spCost': 6, 'maxChargeTime': 3},
+            'blackboard': [{'key': 'atk_scale', 'value': 3.}, {'key': 'ep_damage_ratio', 'value': 1.1}]}
+        cello1 = skill_behavior('skchr_cello_1', s1_lv, {'profession': 'SUPPORT'})
+        res1 = duel(dict(fighter(), atk=1000), cello1, enemy(), {'kind': 'ordinary'},
+                    horizon=10, effect_rules=rules())
+        # First shot at t=0 bursts necrosis (1100 >= 1000); S1 holds remaining charges during 15s burst.
+        self.assertEqual(res1['skill_activations'], [0])
+        self.assertEqual(res1['effects']['necrosis_bursts'], [0])
+        self.assertEqual(res1['damage_by_type']['arts'], 3000)
+        self.assertEqual(res1['damage_by_type']['elemental'], 7200)
+
+        s3_lv = {'skillType': 'MANUAL', 'duration': 40., 'spData': {
+            'spType': 'INCREASE_WITH_TIME', 'initSp': 60, 'spCost': 60, 'maxChargeTime': 1},
+            'blackboard': [{'key': 'atk', 'value': 1.8}, {'key': 'scale_delta_to_one', 'value': 2.5}]}
+        cello3 = skill_behavior('skchr_cello_3', s3_lv, {'profession': 'SUPPORT'})
+        cello3['necrosis_atk_ratio'] = 0.2
+        res3 = duel(dict(fighter(), atk=1000), cello3, enemy(), {'kind': 'ordinary'},
+                    horizon=4.5, effect_rules=rules())
+        # Attack = 2800, 0.2 * 2800 = 560/s -> bursts on 2nd aura tick at t=1.
+        self.assertEqual(res3['effects']['necrosis_bursts'], [1])
+        self.assertNotIn('arts', res3['damage_by_type'])
+        self.assertEqual(res3['damage_by_type']['elemental'], 2400)
+        self.assertGreater(res3['effects']['movement_delay_equivalent_seconds'], 0)
 
 
 if __name__ == '__main__':

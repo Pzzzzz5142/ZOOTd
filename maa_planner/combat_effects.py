@@ -9,7 +9,7 @@ import math
 
 from .battle_solver import _require
 
-EFFECTS_VERSION = 1
+EFFECTS_VERSION = 2
 
 
 def numeric(value, name, minimum=0):
@@ -31,6 +31,20 @@ def effect_rules(buffs, breaks):
     _require(len(board) == len(water['blackboard']) and board.get('max_stack_cnt') == -1,
              'Unknown erosion stack semantics')
 
+    dark = buffs['ep_break_dark_enemy']
+    _require(dark['templateKey'] == 'ep_break_dark_enemy' and dark['isDurableBuff'] is False,
+             'Unknown necrosis buff semantics')
+    dark_attrs = dark['attributes']
+    _require(not any(dark_attrs.get(k) for k in (
+        'abnormalFlags', 'abnormalImmunes', 'abnormalAntis', 'abnormalCombos',
+        'abnormalComboImmunes', 'attributeModifiers')), 'Unknown necrosis buff attributes')
+    dark_board = {b['key']: b['value'] for b in dark['blackboard']}
+    _require(len(dark_board) == len(dark['blackboard'])
+             and {'damage', 'interval', 'duration', 'atk_down'} <= set(dark_board),
+             'Unknown necrosis blackboard semantics')
+    atk_down = numeric(dark_board['atk_down'], 'necrosis atk down', -1.0)
+    _require(atk_down <= 0, 'Invalid necrosis atk down')
+
     def modifier(key, attribute, formula):
         attrs = buffs[key]['attributes']
         _require(buffs[key]['templateKey'] == 'empty' and not any(attrs.get(k) for k in (
@@ -48,6 +62,11 @@ def effect_rules(buffs, breaks):
     return {'version': EFFECTS_VERSION, 'erosion_damage': numeric(board['ep_water_damage'], 'erosion damage'),
             'erosion_defense_loss': numeric(-modifiers[0]['value'], 'erosion defense loss'),
             'erosion_cooldown': numeric(breaks['WATER']['enemyElementBreakDuration'], 'erosion cooldown', .001),
+            'necrosis_damage': numeric(dark_board['damage'], 'necrosis damage'),
+            'necrosis_interval': numeric(dark_board['interval'], 'necrosis interval', .001),
+            'necrosis_duration': numeric(dark_board['duration'], 'necrosis duration', .001),
+            'necrosis_atk_down': atk_down,
+            'necrosis_cooldown': numeric(breaks['DARK']['enemyElementBreakDuration'], 'necrosis cooldown', .001),
             'cold_attack_speed': modifier('c2e_cold[debuff]', 'ATTACK_SPEED', 'ADDITION'),
             'frozen_resistance': modifier('c2e_freeze', 'MAGIC_RESISTANCE', 'ADDITION'),
             'sluggish_ratio': 1 + modifier('sluggish', 'MOVE_SPEED', 'FINAL_SCALER')}
@@ -60,6 +79,7 @@ class TargetEffects:
         self.enemy, self.attrs, self.rules = enemy, enemy['attributes'], rules
         self.statuses, self.unknown, self.bursts = [], set(), []
         self.erosion, self.cooldown_until, self.defense_stacks = 0., -1., 0
+        self.necrosis, self.necrosis_cooldown_until, self.necrosis_bursts = 0., -1., []
         self.level_type = enemy.get('level_type', enemy.get('data', {}).get('levelType'))
 
     def active(self, kind, now):
@@ -68,10 +88,11 @@ class TargetEffects:
     def apply(self, kind, now, duration, *, ratio=None):
         numeric(now, 'control time')
         numeric(duration, 'control duration')
-        _require(kind in ('cold', 'frozen', 'stun', 'silence', 'root', 'levitate', 'slow'),
+        _require(kind in ('cold', 'frozen', 'stun', 'silence', 'root', 'levitate', 'slow', 'fear'),
                  'Unsupported control effect: ' + str(kind))
         immune = {'frozen': 'frozenImmune', 'stun': 'stunImmune',
-                  'silence': 'silenceImmune', 'levitate': 'levitateImmune'}.get(kind)
+                  'silence': 'silenceImmune', 'levitate': 'levitateImmune',
+                  'fear': 'fearedImmune'}.get(kind)
         if immune:
             value = self.attrs.get(immune)
             if type(value) is not bool:
@@ -107,30 +128,37 @@ class TargetEffects:
     def resistance_add(self, now):
         return self.rules['frozen_resistance'] if self.rules and self.active('frozen', now) else 0
 
-    def feed_erosion(self, amount, now):
-        numeric(amount, 'erosion buildup')
-        if amount <= 0 or now < self.cooldown_until:
-            return False
+    def _buildup_params(self, prefix):
         if self.rules is None:
-            self.unknown.add('erosion:pinned_effect_rules_missing')
-            return False
+            self.unknown.add(prefix + ':pinned_effect_rules_missing')
+            return None
         if self.level_type not in ('NORMAL', 'ELITE', 'BOSS'):
-            self.unknown.add('erosion:unknown_enemy_level_type')
-            return False
+            self.unknown.add(prefix + ':unknown_enemy_level_type')
+            return None
         resistance = self.attrs.get('epResistance')
         if type(resistance) not in (int, float) or not math.isfinite(resistance) or not 0 <= resistance <= 100:
-            self.unknown.add('erosion:unknown_damage_buildup_resistance')
-            return False
+            self.unknown.add(prefix + ':unknown_damage_buildup_resistance')
+            return None
         elemental_resistance = self.attrs.get('epDamageResistance')
         if (type(elemental_resistance) not in (int, float) or not math.isfinite(elemental_resistance)
                 or elemental_resistance < 0):
-            self.unknown.add('erosion:unknown_elemental_resistance')
-            return False
+            self.unknown.add(prefix + ':unknown_elemental_resistance')
+            return None
         # Reviewed default MAX_EP: normal/elite 1000, leader 2000. Do not infer
         # an unrecognized level type or silently accept an explicit override.
         threshold = 2000 if self.level_type == 'BOSS' else 1000
         if 'maxEp' in self.attrs:
             threshold = numeric(self.attrs['maxEp'], 'maxEp', .001)
+        return resistance, threshold
+
+    def feed_erosion(self, amount, now):
+        numeric(amount, 'erosion buildup')
+        if amount <= 0 or now < self.cooldown_until:
+            return False
+        params = self._buildup_params('erosion')
+        if params is None:
+            return False
+        resistance, threshold = params
         self.erosion += max(.05 * amount, amount * (1 - resistance / 100))
         if self.erosion < threshold:
             return False
@@ -140,10 +168,30 @@ class TargetEffects:
         self.bursts.append(now)
         return True
 
+    def necrosis_active(self, now):
+        return now < self.necrosis_cooldown_until
+
+    def feed_necrosis(self, amount, now):
+        numeric(amount, 'necrosis buildup')
+        if amount <= 0 or now < self.necrosis_cooldown_until:
+            return False
+        params = self._buildup_params('necrosis')
+        if params is None:
+            return False
+        resistance, threshold = params
+        self.necrosis += max(.05 * amount, amount * (1 - resistance / 100))
+        if self.necrosis < threshold:
+            return False
+        self.necrosis = 0.
+        self.necrosis_cooldown_until = now + self.rules['necrosis_cooldown']
+        self.necrosis_bursts.append(now)
+        return True
+
     def reborn(self, now):
         # The reviewed erosion defense buff is durable; control buffs and the
         # non-durable buildup/cooldown state do not transfer to the new life.
         self.erosion, self.cooldown_until = 0., -1.
+        self.necrosis, self.necrosis_cooldown_until = 0., -1.
         for status in self.statuses:
             if status['end'] > now:
                 status['end'] = max(status['start'], now)
@@ -151,26 +199,30 @@ class TargetEffects:
     def report(self, horizon):
         cuts = sorted({0., horizon, *(max(0., min(horizon, s[k]))
                       for s in self.statuses for k in ('start', 'end'))})
-        stopped = attacks = abilities = unblocked = delay = cold = 0.
+        stopped = attacks = abilities = unblocked = delay = cold = feared = 0.
         for a, b in zip(cuts, cuts[1:]):
             states = {s['kind'] for s in self.statuses if s['start'] <= a < s['end']}
             moving = bool(states & {'stun', 'frozen', 'levitate', 'root'})
+            is_feared = 'fear' in states
             stopped += (b - a) * moving
-            attacks += (b - a) * bool(states & {'stun', 'frozen', 'levitate'})
+            attacks += (b - a) * bool(states & {'stun', 'frozen', 'levitate', 'fear'})
             abilities += (b - a) * bool(states & {'stun', 'frozen', 'levitate', 'silence'})
             cold += (b - a) * ('cold' in states)
-            unblocked += (b - a) * ('levitate' in states)
+            feared += (b - a) * is_feared
+            unblocked += (b - a) * bool(states & {'levitate', 'fear'})
             slows = [s['ratio'] for s in self.statuses
                      if s['kind'] == 'slow' and s['start'] <= a < s['end']]
-            delay += (b - a) * (1 if moving else 1 - min(slows, default=1))
+            delay += (b - a) * (1 if (moving or is_feared) else 1 - min(slows, default=1))
         return {'version': EFFECTS_VERSION, 'observation_seconds': horizon, 'erosion_bursts': self.bursts,
                 'remaining_erosion': round(self.erosion, 6), 'erosion_defense_stacks': self.defense_stacks,
+                'necrosis_bursts': self.necrosis_bursts, 'remaining_necrosis': round(self.necrosis, 6),
                 'movement_stopped_seconds': round(stopped, 6),
                 'attack_disabled_seconds': round(attacks, 6),
                 'abilities_suppressed_seconds': round(abilities, 6),
                 'cold_seconds': round(cold, 6),
                 'cold_attack_speed_modifier': (self.rules['cold_attack_speed'] if self.rules else None)
                                              if cold else 0,
+                'fear_seconds': round(feared, 6),
                 'unblockable_seconds': round(unblocked, 6),
                 'movement_delay_equivalent_seconds': round(delay, 6),
                 'statuses': self.statuses, 'unknown': sorted(self.unknown),

@@ -15,7 +15,7 @@ from .battle_solver import BattleSolverError, _require, _map, _shortest, _fly_li
 from .util import canonical_json, sha256_bytes
 from .combat_effects import TargetEffects
 
-MODEL_VERSION = 10
+MODEL_VERSION = 11
 
 
 def active_environment(graph):
@@ -97,6 +97,13 @@ def damage_packet(attack, damage_type, *, defense=0, resistance=0, elemental_res
 
 def attack_interval(base, speed):
     return number(base, 'attack interval', .000001) / (min(600, max(20, number(speed, 'attack speed'))) / 100)
+
+
+def skill_attack_interval(base_bat, base_aspd, behavior):
+    if behavior.get('interval_override') is not None:
+        return number(behavior['interval_override'], 'interval override', .000001)
+    return attack_interval((base_bat + behavior['interval_add']) * behavior.get('interval_scale', 1.0),
+                           base_aspd + behavior['speed_add'])
 
 
 def interpolate(frames, level):
@@ -212,10 +219,13 @@ def skill_behavior(skill_id, level, char):
     b = blackboard(level.get('blackboard'))
     kind = 'arts' if char['profession'] == 'CASTER' else 'healing' if char['profession'] == 'MEDIC' else 'physical'
     result = {'damage_type': kind, 'attack_up': 0, 'attack_scale': 1, 'hits': 1,
-              'targets': 1, 'interval_add': 0, 'speed_add': 0, 'block_add': 0,
-              'mode': 'duration', 'self_heal_ratio': 0, 'defense_up': 0,
+              'targets': 1, 'interval_add': 0, 'interval_scale': 1., 'interval_override': None,
+              'speed_add': 0, 'block_add': 0, 'ammo_per_attack': 1,
+              'mode': 'duration', 'self_heal_ratio': 0, 'self_heal_per_hit': 0, 'defense_up': 0,
               'flat_penetration': 0, 'normal_attack': True, 'passive': False,
-              'ground_block': True, 'air_target_normal': False, 'air_target_skill': False,
+              'ground_block': True, 'healable': True, 'generates_dp': False,
+              'global_skill_range': False, 'range_forward_extend': 0,
+              'air_target_normal': False, 'air_target_skill': False,
               'unknown': [], 'sp': copy.deepcopy(level['spData']), 'duration': level['duration'],
               'automatic': level.get('skillType') == 'AUTO'}
     if skill_id == 'skchr_f12yin_2':
@@ -283,9 +293,11 @@ def skill_behavior(skill_id, level, char):
             result.update(speed_add=b['attack_speed'])
             result['unknown'].append('haruka:bubble_shield_and_retarget_not_simulated')
         elif skill_id == 'skchr_haruka_2':
-            result.update(targets=1 + int(b['attack@max_target_heal_add']))
+            result.update(targets=1 + int(b['attack@max_target_heal_add']),
+                          permanent_after_activations=2,
+                          second_use_attack_up=b.get('atk', 0.0))
             result['unknown'].append(
-                'haruka:heal_conversion_damage_and_second_use_atk_bonus_not_simulated')
+                'haruka:heal_conversion_damage_and_bubble_shield_not_simulated')
         else:
             result.update(attack_up=b['atk'], interval_add=b['base_attack_time'], control_events=[
                 {'trigger': 'reactive', 'kind': 'levitate', 'duration': b['levitate_duration'],
@@ -329,7 +341,201 @@ def skill_behavior(skill_id, level, char):
         result['unknown'].append(
             'aglna2:air_protection_dash_flying_slow_and_extra_flying_target_not_simulated')
     elif skill_id == 'skcom_assist_cost[2]':
-        result.update(mode='cost', block_add=-1, targets=0, cost_gain=b['value'])
+        result.update(mode='cost', block_add=-1, targets=0, cost_gain=b['value'], generates_dp=True)
+    elif skill_id == 'skchr_angel2_2':
+        result.update(mode='ammo', attack_scale=b['attack@atk_scale'],
+                      interval_add=b['base_attack_time'], ammo=int(b['attack@trigger_time']),
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('angel2:ally_aspd_steal_bonus_ammo_barrier_and_hp_drain_not_simulated')
+    elif skill_id == 'skchr_angel2_3':
+        result.update(mode='ammo', attack_up=b['atk'], attack_scale=b['attack@atk_scale'],
+                      hits=5, ammo=int(b['attack@trigger_time']), ammo_per_attack=5,
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('angel2:delivery_redeploy_splash_ammo_talent_and_hp_drain_not_simulated')
+    elif skill_id == 'skchr_lemuen_1':
+        result.update(mode='ammo', attack_scale=b['attack@atk_scale'],
+                      targets=2, ammo=int(b['attack@trigger_time']),
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('lemuen:wanted_debuff_and_delayed_talent_ammo_not_simulated')
+    elif skill_id == 'skchr_lemuen_2':
+        result.update(mode='ammo', attack_up=b['atk'], speed_add=b['attack_speed'],
+                      attack_scale=b['attack@main_atk_scale'], ammo=int(b['attack@trigger_time']),
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('lemuen:wanted_snipe_ramp_dodge_ignore_and_global_lock_not_simulated')
+    elif skill_id == 'skchr_archet_2':
+        result.update(mode='next_attack', attack_scale=b['atk_scale'], hits=int(b['times']),
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('archet:ricochet_secondary_targets_and_sp_talent_not_simulated')
+    elif skill_id == 'skchr_archet_3':
+        result.update(attack_up=b['atk'], hits=int(b['attack@times']),
+                      targets=int(b['attack@max_target']),
+                      range_forward_extend=int(b['ability_range_forward_extend']),
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('archet:sniper_sp_aura_and_shield_talent_not_simulated')
+    elif skill_id == 'skchr_chen2_3':
+        result.update(mode='ammo', attack_up=b['atk'], attack_scale=1.5, hits=2,
+                      ammo=int(b['attack@trigger_time']), ammo_per_attack=2,
+                      air_target_normal=True, air_target_skill=True,
+                      control_events=[{'trigger': 'hit', 'kind': 'slow',
+                                       'duration': b['attack@projectile_life_time'],
+                                       'ratio': 1 + b['attack@move_speed'],
+                                       'condition': 'ground_target'}])
+        result['unknown'].append('chen2:sticky_liquid_def_debuff_ammo_save_rng_and_aoe_targets_not_simulated')
+    elif skill_id == 'skchr_mcnist_1':
+        result.update(mode='ammo', attack_scale=b['attack@atk_scale'],
+                      hits=int(b['attack@times']), interval_add=b['base_attack_time'],
+                      ammo=int(b['attack@trigger_time']),
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('mcnist:aoe_splash_targets_and_summon_barrier_not_simulated')
+    elif skill_id == 'skchr_mcnist_3':
+        result.update(damage_type='arts', damage_type_normal='physical',
+                      attack_up=b['atk'], attack_scale=b['attack@atk_scale'],
+                      interval_add=b['base_attack_time'],
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('mcnist:cross_aoe_summon_charge_and_weaken_not_simulated')
+    elif skill_id == 'skchr_oblvns_1':
+        packets = [b['atk_scale'], b['atk_scale_2'], b['atk_scale_3'], b['atk_scale_4'],
+                   b['atk_scale_5'], b['atk_scale_6'], b['atk_scale_7'], b['atk_scale_8']]
+        result.update(mode='next_attack', damage_type='arts', damage_type_normal='physical',
+                      attack_scale=sum(packets), packets_skill=packets,
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('oblvns:lord_ranged_penalty_note_penetration_and_fever_not_simulated')
+    elif skill_id == 'skchr_oblvns_3':
+        scale = b['attack@atk_scale']
+        result.update(damage_type='arts', damage_type_normal='physical',
+                      attack_scale=scale, targets=2,
+                      packets_skill=[(scale, 'physical'), (scale, 'physical'),
+                                     (scale, 'arts'), (scale, 'arts')],
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('oblvns:lord_ranged_penalty_note_tracking_penetration_and_fever_not_simulated')
+    elif skill_id == 'skchr_ascln_1':
+        result.update(mode='next_attack', attack_scale=b['atk_scale'], hits=2, ground_block=False)
+        result['unknown'].append('ascln:aoe_targets_talent_slow_dot_and_dodge_not_simulated')
+    elif skill_id == 'skchr_kalts2_2':
+        result.update(mode='ammo', damage_type='true', damage_type_normal='healing',
+                      normal_attack=False, attack_up=b['atk'],
+                      attack_scale=b['attack@atk_scale'], heal_scale_skill=b['attack@heal_scale'],
+                      heal_targets=3, ammo=int(b['attack@trigger_time']),
+                      air_target_skill=True,
+                      control_events=[{'trigger': 'hit', 'kind': 'slow',
+                                       'duration': b['attack@sluggish'], 'ratio': 'sluggish'}])
+        result['unknown'].append('kalts2:airborne_block_aoe_splash_and_shield_regen_talent_not_simulated')
+    elif skill_id == 'skchr_kalts2_3':
+        result.update(damage_type='healing', damage_type_normal='healing',
+                      attack_up=b['atk'], interval_add=b['base_attack_time'], targets=2)
+        result['unknown'].append('kalts2:tactical_anchor_redeploy_and_shield_regen_talent_not_simulated')
+    elif skill_id == 'skchr_monstr_2':
+        result.update(damage_type='healing', damage_type_normal='healing',
+                      targets=3, attack_scale=(1 + .75 + .75 * .75) / 3)
+        result['unknown'].append('monstr:reconstructor_extra_jump_atk_aura_and_aspd_buff_not_simulated')
+    elif skill_id == 'skchr_demkni_1':
+        result.update(mode='conditional_heal', damage_type='healing', attack_scale=b['heal_scale'])
+        result['unknown'].append('demkni:heal_threshold_charge_stacking_and_sp_talent_not_simulated')
+    elif skill_id == 'skchr_demkni_3':
+        result.update(damage_type='healing', damage_type_normal='physical',
+                      attack_scale=b['attack@heal_scale'], interval_override=1., targets=3)
+        result['unknown'].append('demkni:calcification_aoe_slow_arts_amp_and_sp_talent_not_simulated')
+    elif skill_id == 'skchr_cerber_2':
+        result.update(interval_scale=b['base_attack_time'],
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('cerber:highest_def_targeting_and_solo_talent_not_simulated')
+    elif skill_id == 'skchr_blaze2_3':
+        result.update(mode='ammo', attack_up=b['atk'], interval_add=b['base_attack_time'],
+                      ammo=int(b['attack@trigger_time']),
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('blaze2:burn_burst_bonus_ammo_recover_aoe_targets_and_hp_drain_not_simulated')
+    elif skill_id == 'skchr_ela_3':
+        result.update(mode='ammo', attack_up=b['atk'], interval_add=b['base_attack_time'],
+                      ammo=int(b['attack@trigger_time']),
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('ela:mine_fragile_sluggish_and_crit_rng_not_simulated')
+    elif skill_id == 'skchr_ines_2':
+        result.update(attack_up=b['atk'], generates_dp=True, cost_per_attack=b['cost'],
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('ines:first_hit_root_atk_aspd_steal_stealth_and_invis_reveal_not_simulated')
+    elif skill_id == 'skchr_closur_2':
+        result.update(attack_up=b['atk'], targets=int(b['attack@max_target']),
+                      generates_dp=True, cost_gain=b['cost'] + b['cost_period'],
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('closur:command_center_reinforcement_def_block_buff_and_cost_refund_not_simulated')
+    elif skill_id == 'skchr_closur_3':
+        result.update(attack_scale=b['attack@atk_scale'], interval_add=b['base_attack_time'],
+                      generates_dp=True, cost_gain=b['cost_period'],
+                      air_target_normal=True, air_target_skill=True)
+        result['unknown'].append('closur:reinforcement_range_target_ramp_and_stacking_slow_not_simulated')
+    elif skill_id == 'skchr_whitw2_3':
+        result.update(attack_up=b['atk'], hits=1 + int(b['attack@cnt']),
+                      global_skill_range=True,
+                      funnel_ramp={'init': .2, 'delta': .15, 'max': 1.1},
+                      air_target_normal=True, air_target_skill=True,
+                      control_events=[{'trigger': 'skill', 'kind': 'fear',
+                                       'duration': b['attack@fear']}])
+        result['unknown'].append('whitw2:drone_travel_aoe_dot_slow_and_time_talent_not_simulated')
+    elif skill_id == 'skchr_gdglow_3':
+        result.update(attack_up=b['atk'], hits=1 + int(b['attack@cnt']),
+                      global_skill_range=True,
+                      funnel_ramp={'init': .2, 'delta': .15, 'max': 1.1},
+                      air_target_normal=True, air_target_skill=True,
+                      control_events=[{'trigger': 'hit', 'kind': 'slow',
+                                       'duration': b['attack@sluggish'], 'ratio': 'sluggish'}])
+        result['unknown'].append('gdglow:drone_explosion_rng_and_retarget_not_simulated')
+    elif skill_id == 'skchr_leizi2_1':
+        result.update(mode='next_attack', normal_attack=False, ground_block=False,
+                      attack_scale=b['attack@atk_scale_s1'],
+                      trait_ramp={'max_atk_up': 2., 'ramp_seconds': 40., 'skill_multiplier': 1.})
+        result['unknown'].append('leizi2:charge_trait_retention_random_lightning_and_frighten_not_simulated')
+    elif skill_id == 'skchr_leizi2_2':
+        result.update(normal_attack=False, ground_block=False, air_target_skill=True,
+                      attack_scale=b['attack@atk_scale_s2'], targets=int(b['attack@max_target_s2']),
+                      trait_ramp={'max_atk_up': 2., 'ramp_seconds': 40., 'skill_multiplier': 1.})
+        result['unknown'].append('leizi2:ground_tile_extension_lightning_atk_stacking_and_frighten_not_simulated')
+    elif skill_id == 'skchr_leizi2_3':
+        result.update(normal_attack=False, ground_block=False, air_target_skill=True,
+                      attack_scale=b['attack@atk_scale_s3'], interval_add=b['base_attack_time'],
+                      trait_ramp={'max_atk_up': 2., 'ramp_seconds': 40., 'skill_multiplier': 1.})
+        result['unknown'].append('leizi2:current_bounce_arts_dot_and_frighten_rng_not_simulated')
+    elif skill_id == 'skchr_mlynar_3':
+        result.update(normal_attack=False, ground_block=False, air_target_skill=True,
+                      attack_scale=b['attack@atk_scale'], targets=int(b['attack@max_target']),
+                      trait_ramp={'max_atk_up': 2., 'ramp_seconds': 40., 'skill_multiplier': b['trait_up']})
+        result['unknown'].append('mlynar:kill_trait_decay_talent_scale_taunt_and_true_damage_not_simulated')
+    elif skill_id == 'skchr_nymph_2':
+        result.update(mode='next_attack', damage_type='arts', attack_scale=b['atk_scale'],
+                      necrosis_ratio=b['ep_damage_ratio'],
+                      air_target_normal=True, air_target_skill=True,
+                      control_events=[{'trigger': 'hit', 'kind': 'fear', 'duration': b['fear']}])
+        result['unknown'].append('nymph:splash_secondary_target_burst_dot_talent_and_atk_stacking_not_simulated')
+    elif skill_id == 'skchr_cello_1':
+        result.update(mode='next_attack', damage_type='arts', normal_attack=False,
+                      attack_scale=b['atk_scale'], necrosis_atk_ratio=b['ep_damage_ratio'],
+                      necrosis_skip_during_burst=True, air_target_skill=True)
+        result['unknown'].append('cello:passive_aura_necrosis_amp_and_target_switching_not_simulated')
+    elif skill_id == 'skchr_cello_3':
+        result.update(damage_type='arts', damage_type_normal='arts',
+                      attack_up=b['atk'], interval_override=1., skill_only_aura=True,
+                      necrosis_atk_ratio=.1, necrosis_aura_scale_delta=b['scale_delta_to_one'],
+                      air_target_normal=True, air_target_skill=True,
+                      control_events=[{'trigger': 'hit', 'kind': 'slow', 'duration': .2,
+                                       'ratio': 'sluggish'}])
+        result['unknown'].append('cello:s3_team_hp_atk_def_buffs_and_aoe_targets_not_simulated')
+    elif skill_id == 'skchr_skadi2_2':
+        result.update(mode='permanent', damage_type='healing', damage_type_normal='healing',
+                      normal_attack=False, healing_per_sec_ratio=b['attack@atk_to_hp_recovery_ratio'],
+                      targets=4)
+        result['unknown'].append('skadi2:inspire_atk_def_buff_and_seaborn_range_extension_not_simulated')
+    elif skill_id == 'skchr_chen3_3':
+        result.update(damage_type='arts', damage_type_normal='arts',
+                      attack_scale=b['attack@atk_scale'], hits=3,
+                      targets=int(b['attack@max_target']))
+        result['unknown'].append('chen3:initial_wave_hp_ratio_weakness_damage_and_dodge_heal_not_simulated')
+    elif skill_id == 'skchr_etlchi_2':
+        result.update(attack_scale=b['atk_scale'], interval_override=b['interval'],
+                      targets=2, healable=False, self_heal_per_hit=50.)
+        result['unknown'].append('etlchi:second_ally_scythe_hp_steal_dot_and_unhealable_reaper_not_simulated')
+    elif skill_id == 'skchr_etlchi_3':
+        result.update(attack_up=b['atk'], speed_add=b['attack_speed'],
+                      targets=2, healable=False, self_heal_per_hit=50.)
+        result['unknown'].append('etlchi:heart_candle_shared_hp_loss_dot_and_unhealable_reaper_not_simulated')
     else:
         return None
     _require(result['hits'] >= 1 and result['targets'] >= 0, 'Invalid supported attack multiplicity')
@@ -354,7 +560,7 @@ SKILL_MODEL_NOTES = {
     'skchr_clemnt_2': '持续：范围扩大、攻击速度提升，对多名地面敌人造成范围物理伤害；放逐舱、漩涡与侵蚀未建模。',
     'skchr_clemnt_3': '物理攻击积累侵蚀；仅爆发触发轰炸时消耗弹药，分别结算三次延迟物理与元素伤害；全场其他目标与轰炸位置竞争未建模。',
     'skchr_haruka_1': '治疗：治疗量为攻击力的固定比例，攻击速度提升；浮泡庇护与目标转移未建模。',
-    'skchr_haruka_2': '治疗：治疗目标数增加；治疗转伤害、浮泡目标数与二次使用加成未建模。',
+    'skchr_haruka_2': '治疗：治疗目标数增加，第二次开启起永久持续并获得攻击力加成；治疗转伤害与浮泡庇护未建模。',
     'skchr_haruka_3': '治疗：攻击力提升、攻击间隔缩短；攻击浮泡后浮空为独立条件情景，浮空持续伤害与庇护倍率未建模。',
     'skchr_sbell2_1': '瞬发范围法术伤害，可充能；命中后寒冷、重复寒冷触发冻结及冻结减法抗已建模；推动与积雪扩散未建模；通常不攻击。',
     'skchr_sbell2_2': '永久范围法术攻击；积雪层数、寒冷、冻结与地块伤害未建模；通常不攻击。',
@@ -363,6 +569,42 @@ SKILL_MODEL_NOTES = {
     'skchr_aglna2_2': '持续法术多目标攻击；掠过目标的浮空为独立条件情景，计算免疫与重量；缚地和滑翔轨迹未建模。',
     'skchr_aglna2_3': '弹药型：物理多目标攻击；对空庇护、冲刺、飞行减速与额外飞行目标未建模。',
     'skcom_assist_cost[2]': '回费：每次攻击获得费用，阻挡降低。',
+    'skchr_angel2_2': '弹药型对空物理：缩短攻击间隔并按倍率结算 35 发弹药；偷取友方攻速、额外弹药、屏障与生命流失未建模。',
+    'skchr_angel2_3': '弹药型对空物理：攻击力提升，每次 5 连击消耗 5 发弹药（共 50 发）；投递坐标重部署、弹药天赋与生命流失未建模。',
+    'skchr_lemuen_1': '攻回弹药型对空物理：双目标高倍率射击；通缉增伤与延迟弹药上限天赋未建模。',
+    'skchr_lemuen_2': '弹药型对空物理：攻击力与攻速提升，按保底主倍率结算弹药；通缉蓄力增伤、无视闪避与全图索敌未建模。',
+    'skchr_archet_2': '攻回充能对空物理：5 连击按倍率结算；弹射次要目标与狙击回技天赋未建模。',
+    'skchr_archet_3': '攻回持续对空物理：射程前伸 1 格，双目标 3 连击并提升攻击力；狙击回技与护盾天赋未建模。',
+    'skchr_chen2_3': '弹药型对空物理：攻击力翻倍并全范围触发 150% 特性，每次 2 连击消耗 2 发弹药，对地面命中施加减速；粘液减防、省弹概率与群攻目标数未建模。',
+    'skchr_mcnist_1': '攻回弹药型对空物理：3 阻挡远程重装，间隔增大并按 5 连击结算 3 发弹药；溅射多目标与召唤物屏障未建模。',
+    'skchr_mcnist_3': '持续对空法术：3 阻挡远程重装，攻击力大幅提升、间隔增大并转为法术伤害；十字溅射与召唤物冲锋虚弱未建模。',
+    'skchr_oblvns_1': '攻回下次攻击对空法术：依次结算 8 段衰减音符法术伤害；领主远程衰减、音符穿透与 Fever 未建模。',
+    'skchr_oblvns_3': '攻回持续对空物法双修：扩范围双目标，每次攻击结算 2 段物理与 2 段法术音符；领主远程衰减、音符穿透与 Fever 未建模。',
+    'skchr_ascln_1': '自动下次攻击物理：不阻挡地面，2 连击高倍率输出；群攻目标数、天赋减速法伤与闪避未建模。',
+    'skchr_kalts2_2': '常态医疗、技能弹药对空真伤：10 发真伤弹药并施加停顿与范围治疗；起飞阻挡、溅射与护盾增益治疗未建模。',
+    'skchr_kalts2_3': '持续常态医疗：攻击力大幅提升、间隔显著缩短并额外治疗 1 个目标；战术锚点位移与护盾增益治疗未建模。',
+    'skchr_monstr_2': '持续常态链奶：按 3 目标衰减均值估算链式治疗；重构体额外跳跃、攻击光环与攻速增益未建模。',
+    'skchr_demkni_1': '条件治疗：3 阻挡奶盾，按技能倍率结算治疗；血量阈值、叠层与回技天赋未建模。',
+    'skchr_demkni_3': '持续范围治疗：3 阻挡奶盾，每秒按倍率治疗；范围减速、法伤易伤与回技天赋未建模。',
+    'skchr_cerber_2': '持续对空法术：攻击间隔按技能倍率大幅缩短，并接入第一天赋按敌方防御追加法伤；优先高防索敌与孤立天赋未建模。',
+    'skchr_blaze2_3': '弹药型对空法术：攻击力提升、攻击间隔大幅缩短的 25 发弹药；灼燃额外真/元素伤、弹药回复与生命流失未建模。',
+    'skchr_ela_3': '弹药型对空物理：攻击力提升、攻击间隔缩短的 40 发弹药；地雷脆弱停顿与暴击概率未建模。',
+    'skchr_ines_2': '战斗回费对空物理：持续期间提升攻击力且每次攻击产费；首击束缚、偷攻速、隐匿与反隐未建模。',
+    'skchr_closur_2': '高台战斗回费对空物理：双目标攻击并立即及持续回费；指挥中心援军、加防阻挡与部署返费未建模。',
+    'skchr_closur_3': '高台战斗回费对空物理：缩短间隔高倍率射击并持续回费；援军扩展射程、目标数递增与叠加迟钝未建模。',
+    'skchr_whitw2_3': '全图对空法术：3 浮游单元按特性倍率递增输出，开技能施加恐惧；浮游飞行时间、范围减速灼伤与驻场天赋未建模。',
+    'skchr_gdglow_3': '全图对空法术：3 浮游单元按特性倍率递增输出并接入第二天赋无视法抗，命中施加停顿；浮游自爆概率与换目标未建模。',
+    'skchr_leizi2_1': '充能地面物理：解放者常态不攻击不阻挡，按待机时间蓄力提升攻击力；充能保蓄力、随机落雷与战栗未建模。',
+    'skchr_leizi2_2': '持续对空物理：解放者常态不攻击不阻挡，按待机蓄力多目标输出；地面延伸射程、落雷叠攻与战栗未建模。',
+    'skchr_leizi2_3': '持续对空物理：解放者常态不攻击不阻挡，按待机蓄力高倍率慢速输出；电流反弹法伤与战栗概率未建模。',
+    'skchr_mlynar_3': '持续对空物理：解放者常态不攻击不阻挡，技能期特性蓄力翻倍多目标输出；击杀衰减、天赋倍率、嘲讽与真伤未建模。',
+    'skchr_nymph_2': '充能对空法术：高倍率法伤并按实际伤害积累凋亡损伤（爆发结算持续元素伤），命中施加恐惧；溅射、天赋额外元素伤与叠攻未建模。',
+    'skchr_cello_1': '自动对空法术：通常不攻击，对未爆发目标造成法术伤害并按攻击力比例积累凋亡损伤；常态光环、易伤与切换目标未建模。',
+    'skchr_cello_3': '持续对空凋亡光环：停止普攻，按提升后的攻击力与天赋系数每秒积累凋亡损伤并施加停顿；友方血攻防增益与群攻目标数未建模。',
+    'skchr_skadi2_2': '永久常态持续治疗：吟游者不攻击敌人，按攻击力比例每秒恢复范围内友军生命；攻防鼓舞与海嗣延展未建模。',
+    'skchr_chen3_3': '持续地面法术：1 阻挡近战副输出，4 目标 3 连击高倍率法伤；起手剑气百分比伤害、弱点与闪避自回未建模。',
+    'skchr_etlchi_2': '持续绝食近战物理：无法被友方治疗，固定 0.5 秒周期高倍率物理输出并按命中自回；友方血镰、偷血与法术流血未建模。',
+    'skchr_etlchi_3': '持续绝食近战物理：无法被友方治疗，大幅提升攻击力与攻速并按命中自回；心烛联动掉血与流血天赋未建模。',
 }
 
 
@@ -487,6 +729,8 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
                     else math.inf) if passive and skill_enabled else -1.
     now = last = next_attack = next_ready = 0.
     ammo, attacks, hits, total, revives, overloads, launches = 0, 0, 0, 0., 0, 0, 0
+    pending_seq = 0
+    idle_since, active_ramp_bonus, was_active, funnel_stacks = 0., 0., passive and skill_enabled, 0
     stacks = mechanics.get('initial_stacks', 0) if start_stacks is None else start_stacks
     stack_hits, stunned_until, debuffed_until, invulnerable_until = 0, -1., -1., -1.
     defense, base_resistance = e['def'], e['magicResistance']
@@ -497,7 +741,7 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
 
     def packet(attack, kind, *, penetration=False):
         nonlocal hp, total, hits, stacks, stack_hits, stunned_until, overloads
-        nonlocal revives, next_ready, invulnerable_until, defense, base_resistance, debuffed_until
+        nonlocal revives, next_ready, invulnerable_until, defense, base_resistance, debuffed_until, funnel_stacks
         if now < next_ready:
             return 'hidden', 0
         stack_reduction = stacks * mechanics.get('reduction_per_stack', 0) if now >= stunned_until else 0
@@ -534,9 +778,23 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
             base_resistance = max(0, base_resistance + mechanics.get('revive_resistance_add', 0))
             stacks = mechanics.get('revive_stacks', stacks)
             debuffed_until = -1.
+            funnel_stacks = 0
             effects.reborn(now)
             return 'reborn', actual
         return ('dead' if hp <= 0 else 'alive'), actual
+
+    def trigger_necrosis(amount):
+        nonlocal pending_seq
+        if amount <= 0:
+            return
+        if effects.feed_necrosis(amount, now):
+            interval_n = effect_rules['necrosis_interval']
+            ticks = max(1, int(round(effect_rules['necrosis_duration'] / interval_n)))
+            for tick in range(1, ticks + 1):
+                pending_seq += 1
+                due = now + tick * interval_n
+                heapq.heappush(pending, (due, pending_seq, 'elemental',
+                                         effect_rules['necrosis_damage'], revives))
 
     def apply_controls(trigger):
         for spec in behavior.get('control_events', []):
@@ -547,15 +805,18 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
                 continue
             condition = spec.get('condition')
             if condition == 'flying_target_in_range':
-                accepted = enemy.get('motion', enemy.get('data', {}).get('motion')) == 'FLY'
+                accepted = flying
+            elif condition == 'ground_target':
+                accepted = not flying
             else:
                 accepted = condition is None or condition in conditions
             if not accepted:
-                if condition != 'flying_target_in_range':
+                if condition not in ('flying_target_in_range', 'ground_target'):
                     effects.unknown.add('control:condition_not_assumed:' + str(condition))
                 continue
             duration = min(horizon - now, active_until - now) if spec['duration'] == 'skill' else spec['duration']
-            if effects.apply(spec['kind'], now, duration, ratio=spec.get('ratio')) and spec['duration'] == 'skill':
+            ratio = effect_rules['sluggish_ratio'] if spec.get('ratio') == 'sluggish' else spec.get('ratio')
+            if effects.apply(spec['kind'], now, duration, ratio=ratio) and spec['duration'] == 'skill':
                 effects.statuses[-1]['bound_to_skill'] = True
 
     flying = enemy.get('motion', enemy.get('data', {}).get('motion')) == 'FLY'
@@ -570,48 +831,80 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
         if now >= horizon:
             break
         if delayed:
-            _, _, kind, value = heapq.heappop(pending)
+            _, _, kind, value, life_gen = heapq.heappop(pending)
+            if life_gen is not None and life_gen != revives:
+                continue
             outcome, _ = packet(value, kind)
             if outcome == 'dead':
                 kill_time = now
                 break
             continue
         active = active_until > now
+        if was_active and not active:
+            idle_since = active_until if math.isfinite(active_until) else now
+            active_ramp_bonus = 0.
+            was_active = False
         if sp_kind == 'INCREASE_WITH_TIME':
             free_time = max(0., now - max(last, active_until)) if active_until > last else now - last
             sp = min(need * sp_data.get('maxChargeTime', 1), sp + free_time * sp_rate)
-        if effective_skill and not active and sp >= need and need > 0:
+        skip_burst = behavior.get('necrosis_skip_during_burst', False) and effects.necrosis_active(now)
+        if effective_skill and not active and not skip_burst and sp >= need and need > 0:
             sp -= need
             first_activation = now if first_activation is None else first_activation
             activations.append(now)
+            tr = behavior.get('trait_ramp')
+            if tr:
+                idle = max(0., now - idle_since)
+                active_ramp_bonus = min(1., idle / tr['ramp_seconds']) * tr['max_atk_up'] * tr['skill_multiplier']
+            else:
+                active_ramp_bonus = 0.
             mode = behavior['mode']
-            if mode in ('permanent', 'ammo'):
+            perm_at = behavior.get('permanent_after_activations', 0)
+            if (perm_at and len(activations) >= perm_at) or mode in ('permanent', 'ammo'):
                 active_until = math.inf
-                ammo = behavior.get('ammo', 0)
+                ammo = behavior.get('ammo', 0) if mode == 'ammo' else 0
             elif mode in ('next_attack', 'conditional_heal'):
                 active_until = now + .00001
             else:
                 active_until = now + max(0, behavior['duration'])
             active = True
+            was_active = True
             apply_controls('skill')
         last = now
         attacks += 1
         can_hit = (behavior.get('air_target_skill', False) if active
                    else behavior.get('air_target_normal', False)) if flying else True
+        kind = behavior['damage_type'] if active else behavior.get('damage_type_normal', behavior['damage_type'])
         if (behavior['mode'] == 'cost' and active
                 or (not active and behavior.get('normal_attack', True) is False)
-                or not can_hit):
+                or not can_hit
+                or kind == 'healing'):
             next_attack = now + attack_interval(attrs['baseAttackTime'], attrs['attackSpeed'])
             continue
-        kind = behavior['damage_type'] if active else behavior.get('damage_type_normal', behavior['damage_type'])
-        attack = attrs['atk'] * (1 + (behavior['attack_up'] if active else 0))
-        multiplier = behavior['attack_scale'] if active else 1
-        packets = behavior.get('packets_skill' if active else 'packets_normal')
-        packets = packets if packets is not None else [multiplier] * (behavior['hits'] if active else 1)
+        second_up = behavior.get('second_use_attack_up', 0) if (active and len(activations) >= 2) else 0
+        attack = attrs['atk'] * (1 + (behavior['attack_up'] + second_up + active_ramp_bonus if active else 0))
+        if active and behavior.get('skill_only_aura', False):
+            trigger_necrosis(attack * behavior.get('necrosis_atk_ratio', 0))
+            if now >= invulnerable_until:
+                apply_controls('hit')
+            interval = skill_attack_interval(attrs['baseAttackTime'], attrs['attackSpeed'], behavior)
+            next_attack = max(now + interval, next_ready)
+            continue
+        fr = behavior.get('funnel_ramp')
+        if fr:
+            scale_now = min(fr['max'], fr['init'] + funnel_stacks * fr['delta'])
+            packets = [scale_now] * (behavior['hits'] if active else 1)
+            funnel_stacks += 1
+        else:
+            multiplier = behavior['attack_scale'] if active else 1
+            packets = behavior.get('packets_skill' if active else 'packets_normal')
+            packets = packets if packets is not None else [multiplier] * (behavior['hits'] if active else 1)
         if active and behavior.get('resistance_debuff'):
             debuffed_until = now + behavior['debuff_duration']
-        for scale in packets:
-            outcome, actual = packet(attack * scale, kind, penetration=True)
+        outcome = 'alive'
+        for item in packets:
+            scale, packet_kind = item if isinstance(item, tuple) else (item, kind)
+            outcome, actual = packet(attack * scale, packet_kind, penetration=True)
             if outcome != 'alive':
                 break
             if active and effects.feed_erosion(actual * behavior.get('erosion_ratio', 0), now):
@@ -629,9 +922,19 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
                                                   ('elemental', attrs['atk'] * rocket['elemental_scale'])):
                             due = now + tick * rocket['interval']
                             if due <= now + rocket['lifetime']:
-                                heapq.heappush(pending, (due, launches * 10 + tick * 2 + (damage_kind == 'elemental'), damage_kind, raw))
+                                pending_seq += 1
+                                heapq.heappush(pending, (due, pending_seq, damage_kind, raw, None))
                     if ammo <= 0:
                         active_until = now
+            if active and behavior.get('necrosis_ratio'):
+                trigger_necrosis(actual * behavior['necrosis_ratio'])
+            if active and behavior.get('necrosis_atk_ratio'):
+                trigger_necrosis(attack * behavior['necrosis_atk_ratio'])
+            elif not active and behavior.get('necrosis_atk_ratio_normal'):
+                trigger_necrosis(attack * behavior['necrosis_atk_ratio_normal'])
+        if outcome == 'alive' and behavior.get('bonus_arts_from_enemy_def'):
+            live_def = max(0, defense - effects.defense_stacks * (effect_rules['erosion_defense_loss'] if effect_rules else 0))
+            outcome, _ = packet(live_def * behavior['bonus_arts_from_enemy_def'], 'arts', penetration=True)
         if hp <= 0:
             kill_time = now
             break
@@ -640,7 +943,7 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
         if sp_kind == 'INCREASE_WHEN_ATTACK' and not active:
             sp += 1
         if active and behavior['mode'] == 'ammo' and behavior.get('ammo_trigger') != 'erosion':
-            ammo -= 1
+            ammo -= behavior.get('ammo_per_attack', 1)
             if ammo <= 0:
                 active_until = now
                 for state in effects.statuses:
@@ -648,8 +951,8 @@ def duel(attrs, behavior, enemy, mechanics, *, horizon=60, skill_enabled=True, s
                         state['end'] = now
         elif active and behavior['mode'] in ('next_attack', 'conditional_heal'):
             active_until = now
-        interval = attack_interval(attrs['baseAttackTime'] + (behavior['interval_add'] if active else 0),
-                                   attrs['attackSpeed'] + (behavior['speed_add'] if active else 0))
+        interval = (skill_attack_interval(attrs['baseAttackTime'], attrs['attackSpeed'], behavior)
+                    if active else attack_interval(attrs['baseAttackTime'], attrs['attackSpeed']))
         next_attack = max(now + interval, next_ready)
     return {'damage': round(total, 3), 'kill_time': kill_time, 'damage_instances': hits,
             'damage_by_type': {k: round(v, 3) for k, v in breakdown.items()},
@@ -771,10 +1074,13 @@ def evaluate_plan(graph, content, box, catalog, chars, skills, ranges, *, horizo
         module = {'attributes': {}, 'talents': {}, 'trait': {}, 'unknown': []}
         if equipment is not None and equip_metadata is not None:
             module = equipment_effects(identity.id, spec, identity, progress, equipment, equip_metadata)
-            mapping = {'atk': 'atk', 'def': 'def', 'max_hp': 'maxHp', 'attack_speed': 'attackSpeed'}
+            mapping = {'atk': 'atk', 'def': 'def', 'max_hp': 'maxHp', 'attack_speed': 'attackSpeed', 'cost': 'cost'}
             for key, value in module['attributes'].items():
                 if key in mapping:
-                    bounds[mapping[key]] = [v + value for v in bounds[mapping[key]]]
+                    if key == 'cost':
+                        bounds[mapping[key]] = [max(0., v + value) for v in bounds[mapping[key]]]
+                    else:
+                        bounds[mapping[key]] = [v + value for v in bounds[mapping[key]]]
                 else:
                     unknown.append('equipment:attribute:' + key)
             unknown.extend(module['unknown'])
@@ -803,6 +1109,16 @@ def evaluate_plan(graph, content, box, catalog, chars, skills, ranges, *, horizo
                     bounds[key] = [v * (1 + bonus) for v in bounds[key]]
                 # The active modifier must not apply the talent twice.
                 behavior['attack_up'] = (1 + behavior['attack_up']) / (1 + bonus) - 1
+            elif sid == 'skchr_cerber_2' and talents:
+                behavior['bonus_arts_from_enemy_def'] = talents[0].get('atk_scale', 0)
+            elif sid == 'skchr_gdglow_3' and len(talents) >= 2:
+                behavior['flat_penetration'] += talents[1].get('magic_resist_penetrate_fixed', 0)
+            elif sid == 'skchr_cello_3' and talents:
+                base_rate = talents[0].get('ep_damage_ratio', behavior['necrosis_atk_ratio'])
+                amp = talents[1].get('ep_damage_scale', 1.) if len(talents) >= 2 else 1.
+                delta = behavior.get('necrosis_aura_scale_delta', 1.)
+                behavior['necrosis_atk_ratio'] = base_rate * (1. + (amp - 1.) * delta)
+                behavior['necrosis_atk_ratio_normal'] = base_rate * amp
         place = placements.get(spec['name'])
         _require(place is not None, 'Combat evaluation needs a fixed deployment')
         tile = tiles[tuple(place['location'])]
@@ -842,41 +1158,61 @@ def evaluate_plan(graph, content, box, catalog, chars, skills, ranges, *, horizo
         entry['range_tiles'] = [list(p) for p in sorted(footprint)]
         skill_range_id = skills[sid]['levels'][level_number - 1].get('rangeId') or range_id
         _require(skill_range_id in ranges, 'Missing authoritative skill attack range')
-        skill_footprint = {tuple((place['location'][0] + dx, place['location'][1] + dy))
-            for cell in ranges[skill_range_id]['grids'] for dx, dy in [
-                _rotate([cell['col'], -cell['row']], place['direction'])]}
+        if behavior.get('global_skill_range'):
+            skill_footprint = set(tiles)
+        else:
+            skill_grids = list(ranges[skill_range_id]['grids'])
+            extend = behavior.get('range_forward_extend', 0)
+            if extend > 0 and skill_grids:
+                max_col = max(cell['col'] for cell in skill_grids)
+                front_rows = sorted({cell['row'] for cell in skill_grids if cell['col'] == max_col})
+                for step in range(1, extend + 1):
+                    for row in front_rows:
+                        skill_grids.append({'row': row, 'col': max_col + step})
+            skill_footprint = {tuple((place['location'][0] + dx, place['location'][1] + dy))
+                for cell in skill_grids for dx, dy in [
+                    _rotate([cell['col'], -cell['row']], place['direction'])]}
         entry['skill_range_tiles'] = [list(p) for p in sorted(skill_footprint)]
         entry['covered_routes_skill'] = sorted(i for i, path in paths.items() if path & skill_footprint)
         entry['covered_routes'] = sorted(i for i, path in paths.items() if path & footprint)
         entry['intercepted_routes'] = sorted(i for i, path in paths.items() if tuple(place['location']) in path)
         entry['block_count_normal'] = base['blockCnt']
         entry['block_count_skill'] = max(0, base['blockCnt'] + behavior['block_add'])
-        entry['self_heal_per_second_skill'] = base['maxHp'] * behavior['self_heal_ratio']
         entry['attack_interval_normal'] = attack_interval(base['baseAttackTime'], base['attackSpeed'])
-        entry['attack_interval_skill'] = attack_interval(base['baseAttackTime'] + behavior['interval_add'],
-                                                         base['attackSpeed'] + behavior['speed_add'])
-        if behavior['damage_type'] == 'healing':
-            entry['healing_per_second_skill_per_target'] = (base['atk'] * (1 + behavior['attack_up'])
-                * behavior['attack_scale'] / entry['attack_interval_skill'])
-            entry['healing_target_limit_skill'] = behavior['targets']
+        entry['attack_interval_skill'] = skill_attack_interval(base['baseAttackTime'], base['attackSpeed'], behavior)
+        entry['self_heal_per_second_skill'] = max(
+            base['maxHp'] * behavior['self_heal_ratio'],
+            behavior.get('self_heal_per_hit', 0) / entry['attack_interval_skill'])
+        if behavior['damage_type'] == 'healing' or behavior.get('damage_type_normal') == 'healing':
+            if behavior.get('healing_per_sec_ratio'):
+                entry['healing_per_second_skill_per_target'] = base['atk'] * behavior['healing_per_sec_ratio']
+            else:
+                heal_scale = (behavior['heal_scale_skill']
+                              if behavior.get('heal_scale_skill') is not None else behavior['attack_scale'])
+                heal_atk_up = behavior['attack_up'] + behavior.get('second_use_attack_up', 0)
+                entry['healing_per_second_skill_per_target'] = (
+                    base['atk'] * (1 + heal_atk_up) * heal_scale / entry['attack_interval_skill'])
+            entry['healing_target_limit_skill'] = behavior.get('heal_targets', behavior['targets'])
         entry['first_charge_seconds'] = ((behavior['sp']['spCost'] - behavior['sp']['initSp']) /
             base['spRecoveryPerSec'] if behavior['sp']['spType'] == 'INCREASE_WITH_TIME'
             and base['spRecoveryPerSec'] > 0 else None)
         entry['conditional_control_scenarios'] = []
-        for spec in behavior.get('control_events', []):
-            if not spec.get('condition') or spec['condition'] == 'flying_target_in_range':
+        for event_spec in behavior.get('control_events', []):
+            if not event_spec.get('condition') or event_spec['condition'] in ('flying_target_in_range', 'ground_target'):
                 continue
             for enemy in graph['enemies'].values():
                 state = TargetEffects(enemy, effect_rules)
                 if effect_rules is None:
                     state.unknown.add('control:pinned_effect_rules_missing')
                 else:
-                    duration = horizon if isinstance(spec['duration'], str) else spec['duration']
-                    state.apply(spec['kind'], 0, duration, ratio=spec.get('ratio'))
-                scenario = {'enemy_id': enemy['id'], 'condition': spec['condition'],
+                    duration = horizon if isinstance(event_spec['duration'], str) else event_spec['duration']
+                    ratio = (effect_rules['sluggish_ratio']
+                             if event_spec.get('ratio') == 'sluggish' else event_spec.get('ratio'))
+                    state.apply(event_spec['kind'], 0, duration, ratio=ratio)
+                scenario = {'enemy_id': enemy['id'], 'condition': event_spec['condition'],
                     'assumption': 'one qualifying trigger at scenario start; contact duration is hypothetical',
                     'credited_to_primary_estimate': False, 'effects': state.report(horizon)}
-                if spec['condition'] == 'target_in_vortex':
+                if event_spec['condition'] == 'target_in_vortex':
                     vortex = behavior['vortex']
                     scenario['while_in_vortex'] = {
                         'erosion_per_second_before_resistance': vortex['erosion_per_second'],

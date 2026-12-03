@@ -410,6 +410,179 @@ class DamageModelTests(unittest.TestCase):
         unknown_enemy = {'id': 'enemy_99999_future', 'talent_blackboard': [{'key': 'x', 'value': 1.0}]}
         self.assertEqual(enemy_behavior(unknown_enemy, env_graph)['kind'], 'unsupported')
 
+    def test_ammo_per_attack_interval_scale_mixed_packets_and_def_bonus_arts(self):
+        def lv(skill_type, duration, sp, **bb):
+            return {'skillType': skill_type, 'duration': duration, 'spData': sp,
+                    'blackboard': [{'key': k, 'value': v} for k, v in bb.items()]}
+        sp = {'spType': 'INCREASE_WITH_TIME', 'initSp': 100, 'spCost': 100, 'maxChargeTime': 1}
+        # New Exusiai S3: 50 ammo consuming 5 per 5-hit attack -> 10 skill attacks.
+        angel2 = skill_behavior('skchr_angel2_3', lv(
+            'MANUAL', -1., sp, atk=.3, **{'attack@atk_scale': 1.6, 'attack@trigger_time': 50.}),
+            {'profession': 'SPECIAL'})
+        res_a2 = duel(dict(fighter(), atk=100), angel2, target(), {'kind': 'ordinary'}, horizon=10.5)
+        self.assertEqual(res_a2['remaining_ammo'], 0)
+        self.assertEqual(res_a2['damage_instances'], 51)  # 10*5 skill hits + 1 normal hit at t=10
+
+        # Ch'en Alter S3: 32 ammo consuming 2 per 2-hit attack, ground-only slow.
+        chen2 = skill_behavior('skchr_chen2_3', lv(
+            'MANUAL', -1., sp, atk=1., **{'attack@trigger_time': 4., 'attack@move_speed': -.45,
+                                          'attack@projectile_life_time': 5.}), {'profession': 'SNIPER'})
+        res_c2 = duel(dict(fighter(), atk=100), chen2, target(), {'kind': 'ordinary'}, horizon=2.5)
+        self.assertEqual(res_c2['remaining_ammo'], 0)
+        self.assertEqual(res_c2['damage_instances'], 5)  # 2*2 skill hits + 1 normal hit at t=2
+
+        # Sakiko S3: mixed physical + arts packets per attack.
+        oblvns = skill_behavior('skchr_oblvns_3', lv(
+            'MANUAL', 25., {'spType': 'INCREASE_WHEN_ATTACK', 'initSp': 10, 'spCost': 10, 'maxChargeTime': 1},
+            **{'attack@atk_scale': 2.}), {'profession': 'WARRIOR'})
+        armored = {'attributes': {'maxHp': 100000, 'def': 100, 'magicResistance': 50}}
+        res_ob = duel(dict(fighter(), atk=100), oblvns, armored, {'kind': 'ordinary'}, horizon=.5)
+        self.assertEqual(res_ob['damage_by_type'], {'physical': 200., 'arts': 200.})
+
+        # Ceobe S2: multiplicative base_attack_time + defense-scaling bonus arts packet.
+        cerber = skill_behavior('skchr_cerber_2', lv(
+            'MANUAL', 10., sp, base_attack_time=.5), {'profession': 'CASTER'})
+        cerber['bonus_arts_from_enemy_def'] = .5
+        res_cb = duel(dict(fighter(), atk=100, baseAttackTime=2.), cerber, armored,
+                      {'kind': 'ordinary'}, horizon=1.5)
+        # Skill interval = 2.0 * 0.5 = 1.0s -> attacks at t=0 and t=1;
+        # each deals 100*0.5=50 main arts + (100*0.5)*0.5=25 bonus arts = 75 per attack.
+        self.assertEqual(res_cb['damage'], 150.)
+        self.assertEqual(res_cb['damage_instances'], 4)
+
+    def test_liberator_trait_ramp_funnel_ramp_and_second_use_permanent(self):
+        def lv(skill_type, duration, sp, **bb):
+            return {'skillType': skill_type, 'duration': duration, 'spData': sp,
+                    'blackboard': [{'key': k, 'value': v} for k, v in bb.items()]}
+        # Mlynar S3: 20s idle out of 40s -> 0.5 * 2.0 * 2.0 = +2.0 ATK -> 3.0 * 100 * 2.0 = 600/hit.
+        mlynar = skill_behavior('skchr_mlynar_3', lv(
+            'MANUAL', 2., {'spType': 'INCREASE_WITH_TIME', 'initSp': 0, 'spCost': 20, 'maxChargeTime': 1},
+            **{'attack@atk_scale': 2., 'attack@max_target': 5., 'trait_up': 2.}), {'profession': 'WARRIOR'})
+        res_ml = duel(dict(fighter(), atk=100), mlynar, target(), {'kind': 'ordinary'}, horizon=21.5)
+        self.assertEqual(res_ml['skill_activations'], [20])
+        self.assertEqual(res_ml['damage_instances'], 2)  # t=20 and t=21 only (no normal attacks)
+        self.assertAlmostEqual(res_ml['damage'], 1200.)
+
+        # Goldenglow S3: 3 floating units ramping 0.2 -> 0.35 -> 0.5 ... up to 1.1.
+        gdglow = skill_behavior('skchr_gdglow_3', lv(
+            'MANUAL', 10., {'spType': 'INCREASE_WITH_TIME', 'initSp': 10, 'spCost': 10, 'maxChargeTime': 1},
+            atk=1., **{'attack@cnt': 2., 'attack@sluggish': .5}), {'profession': 'CASTER'})
+        res_gg = duel(dict(fighter(), atk=100), gdglow, target(), {'kind': 'ordinary'}, horizon=1.5)
+        # t=0: 3 * 200 * 0.2 = 120; t=1: 3 * 200 * 0.35 = 210 -> total 330.
+        self.assertAlmostEqual(res_gg['damage'], 330.)
+        self.assertTrue(gdglow['global_skill_range'])
+
+        # Second-use permanent ramp (Haruka S2): 1st use lasts duration, 2nd use stays permanent.
+        prof = behavior()
+        prof.update(mode='duration', duration=2., attack_up=0., attack_scale=1.,
+                    permanent_after_activations=2, second_use_attack_up=1.)
+        prof['sp'].update(initSp=2, spCost=2)
+        res_p2 = duel(fighter(), prof, target(), {'kind': 'ordinary'}, horizon=7.5)
+        # Activates at t=0 (duration 2: t=0,1 at 100), off at t=2,3 (100 each),
+        # 2nd activation at t=4 permanent with +100% ATK (t=4,5,6,7 at 200 each) -> 400 + 800 = 1200.
+        self.assertEqual(res_p2['skill_activations'], [0, 4])
+        self.assertEqual(res_p2['damage'], 1200.)
+
+    def test_evaluate_plan_control_events_do_not_shadow_manual_skill_and_support_ranges_and_cost_module(self):
+        from tests.test_battle_generator import problem
+        from maa_planner.copilot_matcher import OperatorCatalog
+        from maa_planner.operator_box import OperatorBox, SkillProgress
+        from tests.test_combat_effects import rules
+        graph = problem()
+        graph['enemies']['enemy'].update(level_type='NORMAL', motion='WALK')
+        graph['enemies']['enemy']['attributes'].update(
+            maxHp=50000, epResistance=0, epDamageResistance=0, fearedImmune=False,
+            stunImmune=False, frozenImmune=False, silenceImmune=False, levitateImmune=False, massLevel=1)
+        attrs = dict(atk=500, maxHp=2000, **{'def': 200}, cost=32, blockCnt=1,
+                     baseAttackTime=1., attackSpeed=100., spRecoveryPerSec=1.)
+        phase = {'maxLevel': 90, 'rangeId': 'r_base', 'attributesKeyFrames': [
+            {'level': 1, 'data': attrs}, {'level': 90, 'data': attrs}]}
+        favor = [{'level': 0, 'data': {}}, {'level': 50, 'data': {}}]
+        chars = {
+            'char_archet': {'name': 'Archet', 'profession': 'SNIPER', 'position': 'RANGED',
+                            'phases': [phase, phase, phase], 'favorKeyFrames': favor,
+                            'skills': [{'skillId': 'skchr_archet_3'}]},
+            'char_gdglow': {'name': 'Goldenglow', 'profession': 'CASTER', 'position': 'RANGED',
+                            'phases': [phase, phase, phase], 'favorKeyFrames': favor,
+                            'skills': [{'skillId': 'skchr_gdglow_3'}],
+                            'talents': [
+                                {'candidates': [{'unlockCondition': {'phase': 'PHASE_2', 'level': 1}, 'blackboard': []}]},
+                                {'candidates': [{'unlockCondition': {'phase': 'PHASE_2', 'level': 1},
+                                                 'blackboard': [{'key': 'magic_resist_penetrate_fixed', 'value': 18.}]}]}]},
+            'char_chen2': {'name': 'Chen2', 'profession': 'SNIPER', 'position': 'RANGED',
+                           'phases': [phase, phase, phase], 'favorKeyFrames': favor,
+                           'skills': [{'skillId': 'skchr_chen2_3'}]},
+            'char_kalts2': {'name': 'Kalts2', 'profession': 'MEDIC', 'position': 'RANGED',
+                            'phases': [phase, phase, phase], 'favorKeyFrames': favor,
+                            'skills': [{'skillId': 'skchr_kalts2_2'}]},
+        }
+        skills = {
+            'skchr_archet_3': {'levels': [{'skillType': 'MANUAL', 'duration': 20.,
+                'spData': {'spType': 'INCREASE_WHEN_ATTACK', 'initSp': 15, 'spCost': 30, 'maxChargeTime': 1},
+                'blackboard': [{'key': k, 'value': v} for k, v in {
+                    'atk': .3, 'ability_range_forward_extend': 1., 'attack@max_target': 2., 'attack@times': 3.}.items()]}] * 7},
+            'skchr_gdglow_3': {'levels': [{'skillType': 'MANUAL', 'duration': 30.,
+                'spData': {'spType': 'INCREASE_WITH_TIME', 'initSp': 17, 'spCost': 35, 'maxChargeTime': 1},
+                'blackboard': [{'key': k, 'value': v} for k, v in {
+                    'atk': .8, 'attack@cnt': 2., 'attack@sluggish': .5}.items()]}] * 7},
+            'skchr_chen2_3': {'levels': [{'skillType': 'MANUAL', 'duration': -1.,
+                'spData': {'spType': 'INCREASE_WITH_TIME', 'initSp': 30, 'spCost': 55, 'maxChargeTime': 1},
+                'blackboard': [{'key': k, 'value': v} for k, v in {
+                    'atk': 1., 'attack@move_speed': -.45, 'attack@projectile_life_time': 5.,
+                    'attack@trigger_time': 32.}.items()]}] * 7},
+            'skchr_kalts2_2': {'levels': [{'skillType': 'MANUAL', 'duration': -1.,
+                'spData': {'spType': 'INCREASE_WITH_TIME', 'initSp': 28, 'spCost': 35, 'maxChargeTime': 1},
+                'blackboard': [{'key': k, 'value': v} for k, v in {
+                    'atk': 1.5, 'attack@atk_scale': 3.8, 'attack@heal_scale': 2.,
+                    'attack@sluggish': 5., 'attack@trigger_time': 10.}.items()]}] * 7},
+        }
+        ranges = {'r_base': {'grids': [{'row': 0, 'col': 0}, {'row': 0, 'col': 1}]}}
+        equip_meta = {'charEquip': {'char_chen2': ['mod_cost']}, 'equipDict': {
+            'mod_cost': {'charEquipOrder': 1, 'unlockEvolvePhase': 'PHASE_2', 'unlockLevel': 60}}}
+        equip = {'mod_cost': {'phases': [{'equipLevel': 3, 'attributeBlackboard': [{'key': 'cost', 'value': -8.}], 'parts': []}]}}
+        catalog = OperatorCatalog([
+            OperatorIdentity('char_archet', 'Archet', {1: 'skchr_archet_3'}),
+            OperatorIdentity('char_gdglow', 'Goldenglow', {1: 'skchr_gdglow_3'}),
+            OperatorIdentity('char_chen2', 'Chen2', {1: 'skchr_chen2_3'}, {2: 'mod_cost'}),
+            OperatorIdentity('char_kalts2', 'Kalts2', {1: 'skchr_kalts2_2'}),
+        ])
+        box = OperatorBox('fixture', '2026-12-03', 'private', {
+            'char_archet': Operator('char_archet', 2, 70, 1, 7, {'skchr_archet_3': SkillProgress(0)}, {}, 100),
+            'char_gdglow': Operator('char_gdglow', 2, 70, 1, 7, {'skchr_gdglow_3': SkillProgress(0)}, {}, 100),
+            'char_chen2': Operator('char_chen2', 2, 70, 1, 7, {'skchr_chen2_3': SkillProgress(0)},
+                                   {'mod_cost': ModuleProgress(3, True)}, 100, 'mod_cost'),
+            'char_kalts2': Operator('char_kalts2', 2, 70, 1, 7, {'skchr_kalts2_2': SkillProgress(0)}, {}, 100),
+        })
+        content = {
+            'opers': [
+                {'name': 'Archet', 'skill': 1, 'skill_usage': 1},
+                {'name': 'Goldenglow', 'skill': 1, 'skill_usage': 1},
+                {'name': 'Chen2', 'skill': 1, 'skill_usage': 1},
+                {'name': 'Kalts2', 'skill': 1, 'skill_usage': 1},
+            ],
+            'actions': [
+                {'type': 'Deploy', 'name': 'Archet', 'location': [0, 0], 'direction': 'Right'},
+                {'type': 'Deploy', 'name': 'Goldenglow', 'location': [1, 0], 'direction': 'Right'},
+                {'type': 'Deploy', 'name': 'Chen2', 'location': [2, 0], 'direction': 'Right'},
+                {'type': 'Deploy', 'name': 'Kalts2', 'location': [3, 0], 'direction': 'Right'},
+            ],
+        }
+        report = evaluate_plan(graph, content, box, catalog, chars, skills, ranges, horizon=35,
+                               equipment=equip, equip_metadata=equip_meta, effect_rules=rules())
+        by_name = {row['name']: row for row in report['operators']}
+        # Archet forward range extend adds [2, 0].
+        self.assertIn([2, 0], by_name['Archet']['skill_range_tiles'])
+        # Goldenglow global skill range covers all 18 tiles and includes T1 RES pen + MANUAL activation.
+        self.assertEqual(len(by_name['Goldenglow']['skill_range_tiles']), 18)
+        self.assertEqual(by_name['Goldenglow']['behavior']['flat_penetration'], 18.)
+        self.assertTrue(by_name['Goldenglow']['matchups'][0]['duel']['skill_activations'])
+        # Chen2 Y-module reduces cost from 32 to 24 and MANUAL S3 activates despite control_events.
+        self.assertEqual(by_name['Chen2']['attributes']['cost'], [24., 24.])
+        self.assertTrue(by_name['Chen2']['matchups'][0]['duel']['skill_activations'])
+        # Kalts2 S2 computes healing rate AND only deals true damage during S2 (never 'healing' damage).
+        self.assertGreater(by_name['Kalts2']['healing_per_second_skill_per_target'], 0)
+        self.assertEqual(set(by_name['Kalts2']['matchups'][0]['duel']['damage_by_type']), {'true'})
+
 
 if __name__ == '__main__':
     unittest.main()

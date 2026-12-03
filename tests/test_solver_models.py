@@ -68,6 +68,20 @@ class SolverModelCatalogTests(unittest.TestCase):
         self.assertIn('弹药 10', skill['summary'])
         self.assertEqual(skill['unknown'], ['clemnt:global_erosion_sources_bombardment_overlap_and_secondary_targets_not_simulated'])
 
+    def test_summary_chips_cover_new_batch1_and_batch2_capabilities(self):
+        from maa_planner.solver_models import _summary
+        chips = _summary({
+            'mode': 'ammo', 'damage_type': 'physical', 'ammo': 50, 'ammo_per_attack': 5,
+            'air_target_normal': True, 'air_target_skill': True, 'global_skill_range': True,
+            'generates_dp': True, 'permanent_after_activations': 2, 'trait_ramp': {'max_atk_up': 2.},
+            'necrosis_ratio': .25, 'healable': False, 'self_heal_per_hit': 50.,
+            'healing_per_sec_ratio': .2, 'interval_scale': .33, 'targets': 1, 'hits': 5,
+        })
+        for expected in ('弹药 50（每击 5 发）', '攻击回费', '全图技能', '第 2 次起永续',
+                         '特性蓄力', '凋亡损伤', '常态对空', '不可被治疗', '每击自回 50',
+                         '每秒治疗 20% 攻击力', '攻击间隔 ×0.33'):
+            self.assertIn(expected, chips)
+
     def test_missing_box_is_explicit_instead_of_zero(self):
         result = build_catalog(self.root(with_box=False))
         self.assertEqual(result['state'], 'ready')
