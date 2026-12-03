@@ -58,12 +58,17 @@ def _request(url):
 def load_tables(root: Path, *, refresh=False, now=None, offline=False):
     now = time.time() if now is None else now
     cache = root / 'var/cache/copilot-navigation/catalog.json'
+    verified = None
     if cache.exists() and not refresh:
         try:
             saved = decode(cache.read_bytes())
-            if (saved['schema'] == 1 and 0 <= now - saved['fetched_at'] < MAX_AGE
+            if (saved['schema'] == 1 and now >= saved['fetched_at']
+                    and re.fullmatch('[0-9a-f]{40}', saved['revision'])
+                    and isinstance(saved['tables'], dict) and set(saved['tables']) == set(TABLES)
                     and saved['sha256'] == sha256_bytes(canonical_json(saved['tables']))):
-                return saved['tables'], {k: saved[k] for k in ('revision', 'fetched_at', 'sha256')}
+                verified = saved
+                if now - saved['fetched_at'] < MAX_AGE:
+                    return saved['tables'], {k: saved[k] for k in ('revision', 'fetched_at', 'sha256')}
         except (KeyError, TypeError, OSError, PrtsError):
             pass
     if offline:
@@ -71,8 +76,13 @@ def load_tables(root: Path, *, refresh=False, now=None, offline=False):
     revision = _request(REVISION_URL).get('sha')
     require(isinstance(revision, str) and re.fullmatch('[0-9a-f]{40}', revision),
             'Invalid game data revision.')
-    tables = {name: _request(f'https://raw.githubusercontent.com/{REPOSITORY}/{revision}/'
-                            f'zh_CN/gamedata/excel/{name}.json') for name in TABLES}
+    # These Git URLs address immutable content. Once the current upstream
+    # revision is confirmed, a verified copy need not download four tables.
+    if verified is not None and verified['revision'] == revision:
+        tables = verified['tables']
+    else:
+        tables = {name: _request(f'https://raw.githubusercontent.com/{REPOSITORY}/{revision}/'
+                                f'zh_CN/gamedata/excel/{name}.json') for name in TABLES}
     for name, data in tables.items():
         require(isinstance(data, dict), f'Invalid {name}.')
     evidence = {'revision': revision, 'fetched_at': now,

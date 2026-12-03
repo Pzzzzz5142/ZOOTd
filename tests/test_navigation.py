@@ -481,18 +481,26 @@ class NavigationTests(unittest.TestCase):
                 result, evidence = load_tables(root, now=1000)
             self.assertEqual(result, tables)
             self.assertTrue(all('/' + revision + '/' in c.args[0] for c in request.call_args_list[1:]))
+            with patch('maa_planner.navigation_catalog._request', return_value={'sha': revision}) as lookup:
+                current, renewed = load_tables(root, now=1000 + MAX_AGE)
+                self.assertEqual(current, tables)
+                self.assertEqual(renewed['fetched_at'], 1000 + MAX_AGE)
+                self.assertEqual(renewed['sha256'], evidence['sha256'])
+                self.assertEqual(lookup.call_count, 1)
+            evidence = renewed
+            later = 1000 + MAX_AGE
             with patch('maa_planner.navigation_catalog._request', side_effect=PrtsError('network', 'offline')) as request:
-                self.assertEqual(load_tables(root, now=1001)[1], evidence)
+                self.assertEqual(load_tables(root, now=later + 1)[1], evidence)
                 request.assert_not_called()
                 with self.assertRaises(PrtsError):
-                    load_tables(root, now=1000 + MAX_AGE)
+                    load_tables(root, now=later + MAX_AGE)
                 with self.assertRaises(PrtsError):
-                    load_tables(root, now=1001, refresh=True)
+                    load_tables(root, now=later + 1, refresh=True)
                 path = root / 'var/cache/copilot-navigation/catalog.json'
                 saved = json.loads(path.read_text()); saved['tables']['retro_table'] = {}
                 path.write_text(json.dumps(saved))
                 with self.assertRaises(PrtsError):
-                    load_tables(root, now=1001)
+                    load_tables(root, now=later + 1)
 
 
 class NavigationCliTests(unittest.TestCase):
