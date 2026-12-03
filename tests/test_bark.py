@@ -6,13 +6,14 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from maa_planner import bark, skland_attendance as sign
 from maa_planner.supervisor import (
-    RUN_MODES, finish_run, load_run_events, record_phase, record_recovery_report,
-    record_recovery_started, start_run,
+    RUN_MODES, describe_evidence_files, finish_run, load_run_events, record_phase,
+    record_recovery_report, record_recovery_started, start_run,
 )
 from maa_planner.util import atomic_write_json
 
@@ -33,13 +34,28 @@ class BarkTests(unittest.TestCase):
         snapshot = patch("maa_planner.supervisor._git_snapshot", return_value={"head": "a" * 40, "dirty": False})
         snapshot.start(); self.addCleanup(snapshot.stop)
 
-    def run_record(self, *, mode="full", complete=True, result="succeeded"):
-        run = start_run(self.root, mode)
+    def write(self, relative: str, text: str) -> str:
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return relative
+
+    def run_record(self, *, mode="full", complete=True, result="succeeded",
+                   now: datetime | None = None, farming_outcome="test",
+                   farming_evidence=(), phase_results: dict[str, str] | None = None):
+        run = start_run(self.root, mode, now=now)
         if complete:
-            for phase in RUN_MODES[mode]:
-                record_phase(self.root, run, phase=phase, result=result, outcome="test")
-            finish_run(self.root, run, process_status=0, supervisor_enabled=False,
-                       supervisor_required=False, command=(), timeout_seconds=1)
+            for index, phase in enumerate(RUN_MODES[mode], start=1):
+                phase_result = (phase_results or {}).get(phase, result)
+                outcome = farming_outcome if phase == "farming" else "test"
+                evidence = describe_evidence_files(self.root, farming_evidence) if phase == "farming" and farming_evidence else ()
+                phase_now = now + timedelta(minutes=index * 2) if now is not None else None
+                record_phase(self.root, run, phase=phase, result=phase_result, outcome=outcome,
+                             evidence_files=evidence, now=phase_now)
+            finish_now = now + timedelta(minutes=25) if now is not None else None
+            finish_run(self.root, run, process_status=0 if result == "succeeded" and not phase_results else 1,
+                       supervisor_enabled=False, supervisor_required=False, command=(), timeout_seconds=1,
+                       now=finish_now)
         return run
 
     def test_success_requires_this_invocation_full_chain_and_service_success(self):
@@ -355,6 +371,207 @@ class BarkTests(unittest.TestCase):
         self.assertTrue(title.endswith("异常"))
         self.assertIn("证据无法读取", body)
         self.assertNotIn("SECRET", body)
+
+    def test_daily_notification_includes_farming_route_materials_merges_and_ignores_old_logs(self):
+        # Earlier run outside the current time window must not leak into this notification.
+        self.write("var/state/host/20261203-175000-activity-OS-7-attempt-1-fight-OS-7.log",
+                   "[2026-12-03 17:50:05 INFO ] Mission started (9 times, use 189 sanity)\n"
+                   "[2026-12-03 17:55:00 INFO ] Drops: 糖组 × 9\n")
+        self.write("var/state/host/20261203-180400-activity-DS-6-attempt-1-fight-DS-6.log",
+                   "[2026-12-03 18:04:01 INFO ] Current sanity: 119/210\n"
+                   "[2026-12-03 18:04:10 INFO ] Mission started (5 times, use 105 sanity)\n"
+                   "[2026-12-03 18:08:00 INFO ] Drops: 酮凝集组 × 4\n"
+                   "[2026-12-03 18:08:05 INFO ] Current sanity: 75/210\n"
+                   "[2026-12-03 18:08:10 INFO ] AllTasksCompleted\n")
+        self.write("var/state/host/20261203-180400-activity-DS-6-attempt-2-fight-DS-6.log",
+                   "[2026-12-03 18:08:20 INFO ] Current sanity: 75/210\n"
+                   "[2026-12-03 18:08:30 INFO ] AllTasksCompleted\n")
+        self.write("var/state/host/20261203-180900-111-fallback-attempt-1-fight-AP-5.log",
+                   "[2026-12-03 18:09:05 INFO ] Mission started (1 times, use 30 sanity)\n"
+                   "[2026-12-03 18:10:00 INFO ] Drops: 龙门币 × 7500\n"
+                   "[2026-12-03 18:10:05 INFO ] Current sanity: 45/210\n")
+        self.write("var/state/host/20261203-181030-222-fallback-attempt-2-fight-AP-5.log",
+                   "[2026-12-03 18:10:35 INFO ] Mission started (1 times, use 30 sanity)\n"
+                   "[2026-12-03 18:11:30 INFO ] Drops: 龙门币 × 7500\n"
+                   "[2026-12-03 18:11:35 INFO ] Current sanity: 15/210\n")
+        tail = self.write("var/state/host/20261203-181200-333-fallback-attempt-1-fight-1-7.log",
+                          "[2026-12-03 18:12:05 INFO ] Mission started (2 times, use 12 sanity)\n"
+                          "[2026-12-03 18:13:00 INFO ] Drops: 固源岩 × 2\n"
+                          "[2026-12-03 18:13:05 INFO ] Current sanity: 4/210\n"
+                          "[2026-12-03 18:13:10 INFO ] AllTasksCompleted\n")
+        self.write("var/state/planner/launcher-20261203-180350.json", json.dumps({
+            "schema_version": 1, "generated_at": "2026-12-03T10:03:50Z", "decision": "FIGHT",
+            "selected_stage": "DS-6", "reason": "ELIGIBLE_STAGE_SELECTED",
+            "activity": {"name": "星星不愿入睡"},
+            "candidates": [{"stage_code": "DS-6", "item_id": "30053", "eligible": True}],
+            "evidence": {"execution_candidates": [{"stage_code": "DS-6"}]},
+        }))
+        self.write("var/data/MaaResource/resource/item_index.json", json.dumps({"30053": {"name": "酮凝集组"}}))
+        self.run_record(now=datetime(2026, 12, 3, 10, 0, 1, tzinfo=UTC),
+                        farming_outcome="activity-fight-plus-sanity-below-global-minimum",
+                        farming_evidence=[tail])
+        title, body = bark.notification(self.root, "evening", self.env)
+        self.assertTrue(title.endswith("成功"))
+        self.assertIn("刷图：DS-6（酮凝集组）×5 → AP-5 ×2 → 1-7 ×2 · 剩余 4 理智", body)
+        self.assertNotIn("OS-7", body)
+        # Wrong invocation must never leak this run's farmed stage.
+        wrong_title, wrong_body = bark.notification(self.root, "evening", {**self.env, "INVOCATION_ID": "b" * 32})
+        self.assertTrue(wrong_title.endswith("异常"))
+        self.assertNotIn("DS-6", wrong_body)
+
+    def test_farming_summary_edge_cases_zero_battles_disabled_no_route_and_post_farming_failure(self):
+        # 0 battles when sanity is already below 6 must not falsely claim OS-7 was farmed.
+        zero_log = self.write("var/state/host/20261203-180400-activity-OS-7-attempt-1-fight-OS-7.log",
+                              "[2026-12-03 18:04:05 INFO ] Current sanity: 5/210\n"
+                              "[2026-12-03 18:04:10 INFO ] AllTasksCompleted\n")
+        self.run_record(now=datetime(2026, 12, 3, 10, 0, 1, tzinfo=UTC),
+                        farming_outcome="activity-sanity-below-global-minimum",
+                        farming_evidence=[zero_log])
+        accepted, body = bark.daily_result(self.root, INVOCATION)
+        self.assertTrue(accepted)
+        self.assertIn("刷图：本次未刷图 · 剩余 5 理智", body)
+        self.assertNotIn("OS-7", body)
+
+        # Disabled farming and no navigation route emit concise status instead of guessing a stage.
+        self.run_record(now=datetime(2026, 12, 4, 10, 0, 1, tzinfo=UTC), farming_outcome="farming-disabled")
+        self.assertIn("刷图：本轮已关闭", bark.daily_result(self.root, INVOCATION)[1])
+        self.run_record(now=datetime(2026, 12, 5, 10, 0, 1, tzinfo=UTC), farming_outcome="no-navigation-route")
+        self.assertIn("刷图：未执行（无可用导航路线）", bark.daily_result(self.root, INVOCATION)[1])
+
+        # A run that farmed before failing in award stays abnormal while still reporting observed farming.
+        award_fail_log = self.write("var/state/host/20261206-180400-123-fallback-attempt-1-fight-1-7.log",
+                                    "[2026-12-06 18:04:05 INFO ] Mission started (3 times, use 18 sanity)\n"
+                                    "[2026-12-06 18:06:00 INFO ] Drops: 固源岩 × 3\n"
+                                    "[2026-12-06 18:06:05 INFO ] Current sanity: 2/210\n")
+        self.run_record(now=datetime(2026, 12, 6, 10, 0, 1, tzinfo=UTC),
+                        farming_evidence=[award_fail_log],
+                        phase_results={"award": "failed"})
+        accepted, body = bark.daily_result(self.root, INVOCATION)
+        self.assertFalse(accepted)
+        self.assertIn("刷图：1-7 ×3 · 剩余 2 理智", body)
+
+    def test_farming_summary_handles_future_plan_unknown_item_failed_drops_tampered_log_and_stale_sanity(self):
+        # Future schema-2 plan and unknown numeric item_id degrade cleanly to plain stage code;
+        # a later fight log with battles but no sanity reading must not reuse stale earlier sanity.
+        first = self.write("var/state/host/20261203-180400-activity-DS-6-attempt-1-fight-DS-6.log",
+                           "[2026-12-03 18:04:10 INFO ] Mission started (2 times, use 42 sanity)\n"
+                           "[2026-12-03 18:05:00 INFO ] Drops: 未知材料 × 2\n"
+                           "[2026-12-03 18:05:05 INFO ] Current sanity: 40/210\n")
+        second = self.write("var/state/host/20261203-180600-123-fallback-attempt-1-fight-1-7.log",
+                            "[2026-12-03 18:06:10 INFO ] Mission started (2 times, use 12 sanity)\n"
+                            "[2026-12-03 18:07:00 INFO ] Drops: 固源岩 × 2\n")
+        self.write("var/state/planner/launcher-20261203-180350.json", json.dumps({
+            "schema_version": 2, "generated_at": "2026-12-03T10:03:50Z",
+            "selected_stage": "DS-6", "candidates": [{"stage_code": "DS-6", "item_id": "39999"}],
+        }))
+        self.run_record(now=datetime(2026, 12, 3, 10, 0, 1, tzinfo=UTC), farming_evidence=[second])
+        accepted, body = bark.daily_result(self.root, INVOCATION)
+        self.assertTrue(accepted)
+        self.assertIn("刷图：DS-6 ×2 → 1-7 ×2", body)
+        self.assertNotIn("39999", body)
+        self.assertNotIn("剩余 40 理智", body)
+
+        # Tampering the audited log never reintroduces tampered text and never alters the audit verdict.
+        (self.root / second).write_text("[2026-12-03 18:06:10 INFO ] Mission started (99 times, use 594 sanity)\n"
+                                        "[2026-12-03 18:07:00 INFO ] Drops: 固源岩 × 99\n", encoding="utf-8")
+        accepted, body = bark.daily_result(self.root, INVOCATION)
+        self.assertTrue(accepted)
+        self.assertIn("刷图：DS-6 ×2 · 剩余 40 理智 · 部分明细暂不可用", body)
+        self.assertNotIn("99", body)
+        # Removing the earlier log too yields explicit unavailable detail while keeping accepted=True.
+        (self.root / first).unlink()
+        accepted, body = bark.daily_result(self.root, INVOCATION)
+        self.assertTrue(accepted)
+        self.assertIn("刷图：刷图明细暂不可用", body)
+
+        # Failed battle without settled drops must not falsely report stage as farmed.
+        unsettled = self.write("var/state/host/20261204-180400-activity-DS-6-attempt-1-fight-DS-6.log",
+                               "[2026-12-04 18:04:05 INFO ] Current sanity: 120/210\n"
+                               "[2026-12-04 18:04:10 INFO ] Mission started (5 times, use 105 sanity)\n"
+                               "[2026-12-04 18:05:00 WARN ] FightMissionFailed\n"
+                               "[2026-12-04 18:05:05 INFO ] Drops: 龙门币 × 100\n")
+        self.run_record(now=datetime(2026, 12, 4, 10, 0, 1, tzinfo=UTC), farming_evidence=[unsettled])
+        accepted, body = bark.daily_result(self.root, INVOCATION)
+        self.assertTrue(accepted)
+        self.assertIn("刷图：日志未报告已结算战斗 · 剩余 120 理智", body)
+        self.assertNotIn("DS-6", body)
+
+        # An unexpected insights exception must never fail a verified run or leak error prose.
+        with patch.object(bark, "run_insights", side_effect=RuntimeError("SECRET")):
+            accepted, body = bark.daily_result(self.root, INVOCATION)
+        self.assertTrue(accepted)
+        self.assertNotIn("SECRET", body)
+
+    def test_recovery_settlement_includes_accepted_child_farming_within_budget_and_hides_unverified(self):
+        child_log = self.write("var/state/host/20261205-180400-123-fallback-attempt-1-fight-1-7.log",
+                               "[2026-12-05 18:04:05 INFO ] Mission started (3 times, use 18 sanity)\n"
+                               "[2026-12-05 18:06:00 INFO ] Drops: 固源岩 × 3\n"
+                               "[2026-12-05 18:06:05 INFO ] Current sanity: 3/210\n"
+                               "[2026-12-05 18:06:10 INFO ] AllTasksCompleted\n")
+        parent_at = datetime(2026, 12, 5, 9, 0, 1, tzinfo=UTC)
+        child_at = datetime(2026, 12, 5, 10, 0, 1, tzinfo=UTC)
+        parent = self.run_record(result="failed", now=parent_at)
+        attempt = {"attempt_id": "a" * 32, "slot": "morning"}
+        record_recovery_started(self.root, parent, {"recovery_attempt": attempt},
+                                now=parent_at + timedelta(minutes=30))
+        with patch.dict(os.environ, {
+            "INVOCATION_ID": "", "MAA_RECOVERY_ACTIVE": "true",
+            "MAA_RECOVERY_PARENT_RUN_ID": parent, "MAA_RECOVERY_ATTEMPT_ID": "a" * 32,
+            "MAA_RECOVERY_SLOT": "morning",
+        }):
+            child = self.run_record(now=child_at, farming_evidence=[child_log])
+        events = load_run_events(self.root, child)
+        record_recovery_report(self.root, parent, {
+            "schema_version": 1, "status": "recovered",
+            "agent": {"report": {
+                "schema_version": 2,
+                "summary": "诊断信息" * 1800,
+                "actions_taken": [f"修复步骤{i}：" + "操作结果" * 100 for i in range(8)],
+                "scope_blocker": "none",
+            }},
+            "controller_verification": {
+                "status": "success",
+                "run": {"successful_run_id": child, "event_sha256": events[-1]["event_sha256"]},
+                "code_repair": {
+                    "status": "pr-opened", "commit": "a" * 40,
+                    "pull_request_url": "https://github.com/example/repo/pull/9",
+                    "pull_request_verification": {"status": "verified"},
+                    "applied_to_runtime": True,
+                },
+            },
+        }, now=child_at + timedelta(minutes=30))
+        title, body = bark.notification(self.root, "morning", self.env)
+        self.assertTrue(title.endswith("成功"))
+        self.assertLessEqual(len(body.encode()), 3000)
+        self.assertIn("刷图：1-7 ×3 · 剩余 3 理智", body)
+        self.assertIn("recovery-finished.json", body)
+        self.assertIn("北京时间", body)
+
+        # Rejected recovery proof must not display child farming details.
+        parent2 = self.run_record(result="failed", now=datetime(2026, 12, 6, 9, 0, 1, tzinfo=UTC))
+        record_recovery_started(self.root, parent2, {"recovery_attempt": attempt},
+                                now=datetime(2026, 12, 6, 9, 30, 1, tzinfo=UTC))
+        child_log2 = self.write("var/state/host/20261206-180400-123-fallback-attempt-1-fight-AP-5.log",
+                                "[2026-12-06 18:04:05 INFO ] Mission started (2 times, use 60 sanity)\n"
+                                "[2026-12-06 18:06:00 INFO ] Drops: 龙门币 × 15000\n")
+        with patch.dict(os.environ, {
+            "INVOCATION_ID": "", "MAA_RECOVERY_ACTIVE": "true",
+            "MAA_RECOVERY_PARENT_RUN_ID": parent2, "MAA_RECOVERY_ATTEMPT_ID": "a" * 32,
+            "MAA_RECOVERY_SLOT": "morning",
+        }):
+            child2 = self.run_record(now=datetime(2026, 12, 6, 10, 0, 1, tzinfo=UTC), farming_evidence=[child_log2])
+        record_recovery_report(self.root, parent2, {
+            "schema_version": 1, "status": "recovered",
+            "agent": {"report": {"schema_version": 2, "summary": "恢复", "actions_taken": ["重跑"], "scope_blocker": "none"}},
+            "controller_verification": {
+                "status": "success",
+                "run": {"successful_run_id": child2, "event_sha256": "0" * 64},
+                "code_repair": {"status": "not-needed"},
+            },
+        }, now=datetime(2026, 12, 6, 10, 30, 1, tzinfo=UTC))
+        accepted2, body2 = bark.daily_result(self.root, INVOCATION)
+        self.assertFalse(accepted2)
+        self.assertNotIn("AP-5", body2)
 
 
 if __name__ == "__main__":
