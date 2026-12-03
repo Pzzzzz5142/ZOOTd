@@ -184,7 +184,7 @@ Core 和资源按完整代际验证、原子提升或回滚，详见[运行时�
 - `var/state/host/*-pre-daily-depot.log`：06:00 在 daily 前取得、同时用于无人机和材料规划的每日 Depot 日志；18:00 复用其快照。
 - `var/state/host/*-e2e-award.log`：只领取普通任务奖励的轻量 E2E 探针日志；必须仅含 `Award Completed` 与总链完成证明。
 - `var/state/host/*-award-final.log`：正式 service 最后的同一 Award-only 任务日志，同样禁止出现基建、公招、商店、邮件或战斗任务。
-- `var/state/host/*-depot.log`：仅在非晚间槽且前置 Depot 尚未尝试时由材料规划补取的库存日志；`*-proxy-preflight-<stage>.log`、`*-annihilation-*.log`、`*-farm-<stage>.log`、`*-daily.log` 分别记录单进程客户端代理 preflight、剿灭、各候选刷图和日常执行。
+- `var/state/host/*-depot.log`：仅在非晚间槽且前置 Depot 尚未尝试时由材料规划补取的库存日志；`*-navigation-<stage>.json` 及相邻的 `.work/` 保存导航来源、代理预检结果、截图和回调。`*-annihilation-*.log`、`*-farm-<stage>.log`、`*-daily.log` 分别记录剿灭、各候选刷图和日常执行。
 - `var/state/debug/asst.log`：用于验证本次三星完成的 MaaCore 核心日志。
 
 安全拒绝是正常业务结果，因此 `plan` 写入 `NOOP` 时通常仍退出 0；调用方必须读取 JSON 的 `decision` 和 `reason`。`sync`、`validate-config` 等操作失败才使用非零退出码。
@@ -430,7 +430,7 @@ PRTS 同一列表中的双模式作业可能使用突袭 Tile ID。仅在游戏�
 ./bin/zootd navigate MN-EX-7
 ```
 
-`navigate` 与托管、更新、Copilot 共用设备锁。每次计划、任务 overlay、回调和结果保存在 `var/state/navigation/<run>/`；零战斗模式屏蔽开始战斗和用药入口。导航必须收到本次目标关卡详情页的精确 OCR、同一 Custom 链完成及最终任务列表证据，扫描结束或地图前缀不算成功。作业执行复用相同导航，在进入战斗前完成目标核对。地图回退复用已安装上游模板约定、白字 HSV OCR 和深色字分支；每幅图最多两次 OCR，最多 6 次地图滑动，连续两次画面近乎不变会提前停止。`map-vision-<序号>/` 保存截图、预处理图、OCR 结果、命中分支、扫描耗时和失败原因；这些记录用于实机验收，不代表所有关卡已验证。Python 依赖见 `pyproject.toml`（由 `uv` 管理），worker 使用项目 `.venv`。特殊活动的首次进入费用可能与 `apCost` 不同，预算采用游戏数据中的较高费用。
+`navigate` 与托管、更新、Copilot 共用设备锁。结果的 `navigation.provider` 为 `maa` 或 `custom`。可运行 `./bin/zootd navigate DS-7 --check-proxy` 在详情页额外检查已保存代理，全程零战斗。每次计划、任务 overlay、回调和结果保存在 `var/state/navigation/<run>/`；零战斗模式屏蔽开始战斗和用药入口。导航必须收到本次目标关卡详情页的精确 OCR、同一 Custom 链完成及最终任务列表证据，扫描结束或地图前缀不算成功。作业执行复用相同导航，在进入战斗前完成目标核对。地图回退复用已安装上游模板约定、白字 HSV OCR 和深色字分支；每幅图最多两次 OCR，最多 6 次地图滑动，连续两次画面近乎不变会提前停止。`map-vision-<序号>/` 保存截图、预处理图、OCR 结果、命中分支、扫描耗时和失败原因；这些记录用于实机验收，不代表所有关卡已验证。Python 依赖见 `pyproject.toml`（由 `uv` 管理），worker 使用项目 `.venv`。特殊活动的首次进入费用可能与 `apCost` 不同，预算采用游戏数据中的较高费用。
 
 元数据可覆盖新关卡，页面识别仍受游戏布局、活动解锁及分区可达性影响；有界扫描无法确认目标时停止并保留失败证据，不声称已经到达。活动元数据提供的前置解锁提示会沿前置链收集；页面识别到这些提示时明确返回 `stage_locked`。每次设备运行保留最后截图 `navigation-final.png`（私有运行目录），便于区分入口、分区、锁定和 OCR 问题。
 

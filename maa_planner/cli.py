@@ -29,6 +29,7 @@ from .capability import (
     CapabilityLedgerError,
     REGULAR_FALLBACK_ACTIVITY_INSTANCE,
     extract_fight_observations,
+    fight_navigation_failed,
     extract_annihilation_progress,
     extract_successful_fight,
     extract_unstable_fight,
@@ -51,7 +52,6 @@ from .orchestrator import (
     current_core_version,
     load_activity_calendar,
     load_source_bundle,
-    navigation_stages,
     refresh_maa_resources,
 )
 from .policy import select_farming_plan
@@ -290,7 +290,6 @@ _AGENT_DIAGNOSTIC_REJECTIONS = frozenset(
     {
         "INVALID_ITEM_ID",
         "INVALID_STAGE_CODE",
-        "MAA_NAVIGATION_UNSUPPORTED",
         "NO_NUMERIC_MATERIAL_STAGE",
         "YITULIU_STAGE_UNAVAILABLE",
     }
@@ -669,6 +668,8 @@ def command_sync(args: argparse.Namespace) -> int:
     try:
         config = _config(root, args.config)
         bundle = _run_sync(root, config, offline=args.offline, skip_hot_update=args.skip_maa_hot_update)
+        from .farming_navigation import discover_routes
+        discover_routes(root, bundle.activities, bundle.efficiencies, utc_now(), offline=args.offline)
     except (ConfigError, SourceError) as exc:
         print(f"source sync failed: {exc}", file=sys.stderr)
         return 1
@@ -887,6 +888,7 @@ def command_reconcile_fight(args: argparse.Namespace) -> int:
         "schema_version": 2, "outcome": result.outcome, "recorded": result.recorded,
         "consecutive_failures": result.consecutive_failures,
         "observations": result.observations, "stage": stage,
+        "navigation_failed": fight_navigation_failed(text, stage),
         "activity_instance": activity_instance,
     }, ensure_ascii=False, sort_keys=True))
     return 0
@@ -1256,6 +1258,9 @@ def command_plan(args: argparse.Namespace) -> int:
                     "quarantined_for_account": len(quarantined),
                 },
             }
+            from .farming_navigation import discover_routes
+            native, custom, source_evidence["navigation"] = discover_routes(
+                root, bundle.activities, bundle.efficiencies, now, offline=args.offline)
             decision = select_farming_plan(
                 now=now,
                 activities=bundle.activities,
@@ -1267,7 +1272,8 @@ def command_plan(args: argparse.Namespace) -> int:
                 core_version=current_core_version(root),
                 verified_stages=verified,
                 quarantined_stages=quarantined,
-                navigation_stages=navigation_stages(root),
+                navigation_stages=native,
+                custom_navigation=custom,
                 end_safety_margin=timedelta(minutes=config.activity.end_safety_margin_minutes),
                 when_satisfied=config.policy.when_satisfied,
                 configured_series=config.policy.series,

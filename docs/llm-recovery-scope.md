@@ -1,6 +1,6 @@
 # ZOOTd unattended recovery scope
 
-Version: 16
+Version: 17
 
 This file is the operational contract and FAQ for the Codex recovery agent. It
 is tracked in Git, its SHA-256 is included in every recovery incident, and the
@@ -270,11 +270,24 @@ Do not end recovery just because the same server-closed response appears twice.
 
 ### Saved proxy failures and deterministic fallback
 
-Preflight must spend no sanity: consult the account/activity/stage-scoped local
-negative ledger, then navigate and inspect the game's saved-proxy checkbox using
-the three Custom tasks and the preflight-only no-spend resource overlay. Never
-reintroduce a one-battle preflight, and never treat a skipped `Fight times=0` as
-navigation proof. Positive historical ledger entries are not required.
+Preflight must spend no sanity. Check the account/activity/stage-scoped negative
+ledger. Use the shared navigation worker and its no-spend overlay to prove
+the exact target detail, then obtain the saved-proxy template in a separate
+completed Custom chain on that device. Only these fresh observations authorize
+the named Fight to take over the panel.
+
+Prefer the installed official stage task, including sealed hot updates. Use
+the existing data-driven route only when the official task is absent. When
+neither exists, continue the deterministic candidate order without model
+intervention. For a farming `navigation-failed` incident, diagnose and repair
+the existing route for the recorded stage and provider within this contract.
+Use fresh exact-target navigation evidence to verify the repair. Do not add
+a route, switch provider to bypass a failure, skip the broken stage, or use a
+successful fallback stage as proof of repair. The controller checks that the
+linked replay confirmed the original stage and provider in its farming phase.
+Repository changes retain their
+existing PR and application boundaries. An explicit Copilot experiment does
+not authorize a daily replay or an extra battle.
 
 Actual farming uses MaaCore automatic series (`series=0`,
 `times=2147483647`) to keep clearing sanity and permitted expiring medicine
@@ -297,8 +310,8 @@ must not count twice. An operator can run
 the saved proxy; do not silently erase manual quarantine yourself.
 
 Retry the same candidate before switching: first/second Fight failure retries
-it, third quarantines it for this run and moves on. Screen checks have two
-attempts (initial plus one retry); other operational failures have a separate
+it, third quarantines it for this run and moves on. An unavailable saved proxy has two
+checks before moving on. An existing route that fails both navigation checks stops farming; other operational failures have a separate
 three-attempt bound without a persistent instability mark. Follow the planner's
 ordered eligible activity candidates, then AP-5, then 1-7. An exhausted activity
 stage also hands its remaining sanity to AP-5/1-7. Do not invent an unrelated

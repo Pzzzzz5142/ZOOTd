@@ -31,6 +31,17 @@ def isolated_proxy_resource():
     return tasks
 
 
+def saved_proxy_match(value: dict) -> bool:
+    detail = value.get('details', {})
+    if not isinstance(detail, dict):
+        return False
+    result = detail.get('result')
+    return (value.get('first') == ['StageQueue@CheckPrts']
+            and detail.get('task') == 'UsePrtsSuccessCheck'
+            and detail.get('algorithm') == 'MatchTemplate' and detail.get('action') == 'DoNothing'
+            and isinstance(result, dict) and result.get('template') == 'UsePrtsSuccess.png')
+
+
 def extract_saved_proxy(log_text: str, stage: str) -> dict[str, Any] | None:
     """Require ordered, completed terminal/navigation/PRTS chains in one suffix.
 
@@ -77,11 +88,7 @@ def extract_saved_proxy(log_text: str, stage: str) -> dict[str, Any] | None:
                             and isinstance(result, dict)
                             and result.get("text") == stage)
             else:
-                result = details.get("result", {})
-                matched |= (task == "UsePrtsSuccessCheck"
-                            and details.get("action") == "DoNothing"
-                            and isinstance(result, dict)
-                            and result.get("template") == "UsePrtsSuccess.png")
+                matched |= saved_proxy_match(value)
         elif label == "TaskChainCompleted":
             if active != (value.get("uuid"), value.get("taskid")) or not matched:
                 return None

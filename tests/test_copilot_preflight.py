@@ -277,7 +277,7 @@ class FakeCore:
                 'task': 'Home', 'action': 'Stop', 'algorithm': 'MatchTemplate',
                 'result': {'template': 'SwitchTheme@ToggleSettingsMenu.png'}})
         if params.get('task_names') == ['ZootdNavigate']:
-            self.emit(20002, subtask='ProcessTask', details={
+            self.emit(20002, first=['ZootdNavigate'], subtask='ProcessTask', details={
                 'task': 'ZootdStageConfirmed', 'action': 'DoNothing', 'algorithm': 'OcrDetect',
                 'result': {'text': 'MN-EX-7'}})
         self.emit(10002)
@@ -286,6 +286,13 @@ class FakeCore:
 
 
 class PreflightDispatchTests(unittest.TestCase):
+    def test_official_failure_stops_before_map_fallback_and_copilot(self):
+        status, receipt, appended, task_file = self.run_worker(
+            [], raid=False, navigation_records=[], route={'provider': 'maa'})
+        self.assertEqual((status, receipt['phase'], task_file), (1, 'navigation', False))
+        self.assertNotIn('Copilot', [kind for kind, _ in appended])
+        self.assertEqual(self.map_scans, 0)
+
     def run_worker(self, records, *, raid=True, navigation_only=False, navigation_records=None,
                    recover_zero_result=False, recovery_stars=None, route=None, map_click=False,
                    practice=False, practice_records=None):
@@ -304,10 +311,11 @@ class PreflightDispatchTests(unittest.TestCase):
                     patch('maa_planner.copilot_core.signal.signal'), \
                     patch('maa_planner.navigation_vision.scan_map', return_value=False,
                           side_effect=(lambda *args, **kwargs: kwargs['click_and_confirm']([600, 400, 80, 40]))
-                          if map_click else None), \
+                          if map_click else None) as scan, \
                     patch('maa_planner.copilot_core.subprocess.run', return_value=
                           subprocess.CompletedProcess([], 0, stdout=b'')):
                 status = worker(root, run, 'device')
+                self.map_scans = scan.call_count
             self.loaded_tasks = lib.loaded_tasks
             receipt = json.loads((run / 'worker-result.json').read_text())
             return status, receipt, lib.appended, (run / 'task-id.json').exists()

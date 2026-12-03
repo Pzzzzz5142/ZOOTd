@@ -288,7 +288,7 @@ Commands:
                         Experimental: query lightweight PRTS candidates
   copilot-get ID --stage STAGE
                         Experimental: retrieve one full PRTS copilot (no game launch)
-  navigate STAGE [--plan] [--refresh]
+  navigate STAGE [--plan] [--refresh] [--check-proxy]
                         Navigate to the stage detail panel without starting battle
   battle-solver fetch|analyze|compile|validate|evaluate|generate|compare|strategies [options]
                         Experimental: public battle graph and local Copilot generation

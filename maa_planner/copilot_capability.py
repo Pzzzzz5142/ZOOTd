@@ -9,9 +9,9 @@ from pathlib import Path
 
 from .capability import CapabilityKey, REGULAR_FALLBACK_ACTIVITY_INSTANCE
 from .config import load_config
-from .copilot_core import callbacks_are_fresh
+from .copilot_core import callbacks_are_fresh, device_statistics
 from .prts import StageCatalog
-from .proxy import isolated_proxy_resource
+from .proxy import isolated_proxy_resource, saved_proxy_match
 from .util import canonical_json, sha256_bytes, utc_now
 
 
@@ -93,6 +93,43 @@ def _custom_observations(events, uuid):
     return observations
 
 
+def proxy_check_outcome(events, uuid):
+    """Distinguish an observed unavailable checkbox from a broken worker/chain."""
+    task = None
+    attempted = failed = terminal_error = False
+    events = [e for e in events if not device_statistics(e['message'], e['details'], uuid)]
+    for event in events:
+        msg, value = event['message'], event['details']
+        if (msg in (0, 1, 10004, 20004)
+                or value.get('what') in ('GameOffline', 'Disconnect', 'Reconnecting')):
+            return 'navigation_failure'
+        if msg == 10001:
+            if task is not None or type(value.get('taskid')) is not int:
+                return 'navigation_failure'
+            task = value['taskid']
+        if (task is None or value.get('taskchain') != 'Custom' or value.get('uuid') != uuid
+                or value.get('taskid') != task):
+            return 'navigation_failure'
+        if msg in (20001, 20002, 20000):
+            if value.get('first') != ['StageQueue@CheckPrts']:
+                return 'navigation_failure'
+            attempted = True
+            failed |= msg == 20000
+        if msg == 10000:
+            terminal_error = failed
+    if not attempted:
+        return 'navigation_failure'
+    if terminal_error:
+        return 'proxy_unavailable'
+    try:
+        observations = _custom_observations(events, uuid)
+    except ValueError:
+        return 'navigation_failure'
+    if events[-1]['message'] != 3:
+        return 'navigation_failure'
+    return 'ready' if any(saved_proxy_match(e['details']) for e in observations) else 'proxy_unavailable'
+
+
 def complete_proof(events, battle, context, *, started_ns, finished_ns):
     result = dict(battle, first_clear='unknown', ledger_recorded=False)
     try:
@@ -128,10 +165,7 @@ def complete_proof(events, battle, context, *, started_ns, finished_ns):
                     and d.get('algorithm') == 'OcrDetect' and d.get('action') == 'ClickSelf'
                     and match.get('text') == context['stage_code']):
                 stage_sequence = e['sequence']
-            if (stage_sequence is not None and v.get('first') == ['StageQueue@CheckPrts']
-                    and d.get('task') == 'UsePrtsSuccessCheck'
-                    and d.get('algorithm') == 'MatchTemplate' and d.get('action') == 'DoNothing'
-                    and match.get('template') == 'UsePrtsSuccess.png'):
+            if stage_sequence is not None and saved_proxy_match(v):
                 proxy_sequence = e['sequence']
         if proxy_sequence is None:
             raise ValueError('saved_proxy_not_proven')
