@@ -14,6 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
 from .dashboard import RUN_ID, read_run
+from .dashboard_insights import run_insights
 from .skland_attendance import GAMES, read_attendance
 from .supervisor import SupervisorError, load_run_events
 
@@ -107,6 +108,94 @@ def _compact(value: str, budget: int) -> str:
     return text.encode()[:budget - 3].decode("utf-8", errors="ignore") + "…"
 
 
+def _farming_summary(root: Path, run: dict) -> str | None:
+    """Summarize observed farming stages from verified/windowed logs without altering verdict."""
+    if run.get("status") == "invalid" or run.get("mode") != "full":
+        return None
+    try:
+        insights = run_insights(root, run, only_phases={"farming"})
+    except Exception:
+        return None
+    farming_info = insights.get("phases", {}).get("farming")
+    if not isinstance(farming_info, dict):
+        return None
+    farming_phase = next(
+        (phase for phase in run.get("phases", []) if isinstance(phase, dict) and phase.get("phase") == "farming"),
+        None,
+    )
+    materials: dict[str, str] = {}
+    plan = farming_info.get("plan")
+    if isinstance(plan, dict):
+        for candidate in plan.get("candidates") or ():
+            if not isinstance(candidate, dict):
+                continue
+            stage = candidate.get("stage")
+            material = candidate.get("material")
+            if isinstance(stage, str) and stage and isinstance(material, str):
+                clean = _compact(material, 60)
+                if clean and not re.fullmatch(r"\d+", clean) and stage not in materials:
+                    materials[stage] = clean
+
+    fight_logs = [
+        log for log in farming_info.get("logs", [])
+        if isinstance(log, dict) and log.get("kind") == "fight"
+    ]
+    route: list[tuple[str, int]] = []
+    remaining_sanity: int | None = None
+    for log in fight_logs:
+        battles = log.get("reported_battles")
+        has_battles = type(battles) is int and battles > 0
+        last_sanity = log.get("last_sanity")
+        if type(last_sanity) is int and last_sanity >= 0:
+            remaining_sanity = last_sanity
+        elif has_battles:
+            remaining_sanity = None
+        stage = log.get("stage")
+        if has_battles and isinstance(stage, str) and stage:
+            if route and route[-1][0] == stage:
+                route[-1] = (stage, route[-1][1] + battles)
+            else:
+                route.append((stage, battles))
+
+    files = [item for item in farming_info.get("files", []) if isinstance(item, dict)]
+    incomplete_evidence = any(item.get("state") != "verified" for item in files)
+
+    notes: list[str] = []
+    if remaining_sanity is not None:
+        notes.append(f"剩余 {remaining_sanity} 理智")
+    if incomplete_evidence:
+        notes.append("部分明细暂不可用")
+    if insights.get("logs_truncated"):
+        notes.append("仅含最近 64 份日志")
+    suffix = " · ".join(notes)
+
+    if route:
+        parts = [
+            f"{stage}（{materials[stage]}）×{count}" if stage in materials else f"{stage} ×{count}"
+            for stage, count in route
+        ]
+        head = " → ".join(parts)
+        return _compact(f"{head} · {suffix}" if suffix else head, 240)
+    if fight_logs:
+        if (remaining_sanity is not None and remaining_sanity < 6
+                and all(log.get("complete") is True for log in fight_logs)
+                and (farming_phase is None or farming_phase.get("result") == "succeeded")):
+            head = "本次未刷图"
+        else:
+            head = "日志未报告已结算战斗"
+        return _compact(f"{head} · {suffix}" if suffix else head, 240)
+    if farming_phase is None:
+        return None
+    outcome = farming_phase.get("outcome")
+    if outcome == "farming-disabled":
+        return "本轮已关闭"
+    if outcome in {"no-navigation-route", "explicit-no-navigation-route"}:
+        return "未执行（无可用导航路线）"
+    if incomplete_evidence:
+        return "刷图明细暂不可用"
+    return None
+
+
 def _recovery_result(root: Path, run: dict, events: list, invocation: str) -> tuple[bool, str] | None:
     """Follow only the newest run's exact parent; never hunt for an old success."""
     context = events[0]["payload"].get("recovery_context")
@@ -171,8 +260,13 @@ def _recovery_result(root: Path, run: dict, events: list, invocation: str) -> tu
                      else f"提交 {repair.get('commit', '')[:12]}；PR 未发布或未核验")
         applied = "本轮已应用" if repair.get("applied_to_runtime") else "本轮未应用"
         code_detail = f"\n代码修复：{_compact(reference, 300)}（{applied}）"
+    farming_detail = ""
+    if accepted:
+        farming = _farming_summary(root, run)
+        if farming:
+            farming_detail = f"\n刷图：{farming}"
     audit = f"var/state/supervisor/runs/{parent_id}/events/{final['sequence']:04d}-recovery-finished.json"
-    return accepted, f"诊断（agent）：{diagnosis}\n修复：{fix}{code_detail}\n验收：{verdict}\n审计：{audit}"
+    return accepted, f"诊断（agent）：{diagnosis}\n修复：{fix}{code_detail}\n验收：{verdict}{farming_detail}\n审计：{audit}"
 
 
 def daily_result(root: Path, invocation: str) -> tuple[bool, str]:
@@ -190,9 +284,11 @@ def daily_result(root: Path, invocation: str) -> tuple[bool, str]:
             return recovery
     if run.get("service_invocation_id") != invocation or run.get("mode") != "full":
         return False, "缺少与本次执行匹配的完整运行证据，结果未确认。"
+    farming = _farming_summary(root, run)
+    farming_line = f"\n刷图：{farming}" if farming else ""
     if run["status"] != "success":
-        return False, "本次完整运行验收未通过或未结束，请查看本机面板。"
-    return True, "整轮日常、刷图、普通奖励及清理已通过验收。"
+        return False, f"本次完整运行验收未通过或未结束，请查看本机面板。{farming_line}"
+    return True, f"整轮日常、刷图、普通奖励及清理已通过验收。{farming_line}"
 
 
 def attendance_result(root: Path, invocation: str) -> tuple[bool, str]:

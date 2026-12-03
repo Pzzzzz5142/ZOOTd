@@ -180,6 +180,50 @@ class RunInsightsTests(unittest.TestCase):
         self.assertNotIn('plan', info)
         self.assertEqual(info['logs'][0]['stage'], '1-7')
 
+    def test_overlay_item_index_replaces_base_chronological_order_and_phase_filter(self):
+        from maa_planner.dashboard_insights import run_insights
+        self.write('var/state/host/20261013-180100-123-daily.log',
+                   '[2026-10-13 18:01:00 INFO ] Mall Completed\n')
+        # Same farm_stamp where DS-8 runs before DS-6 despite lexicographic path order.
+        self.write('var/state/host/20261013-180400-activity-DS-8-attempt-1-fight-DS-8.log',
+                   '[2026-10-13 18:04:10 INFO ] Mission started (2 times, use 42 sanity)\n'
+                   '[2026-10-13 18:05:00 INFO ] Drops: 化合切削液 × 2\n')
+        self.write('var/state/host/20261013-180400-activity-DS-6-attempt-1-fight-DS-6.log',
+                   '[2026-10-13 18:06:10 INFO ] Mission started (3 times, use 63 sanity)\n'
+                   '[2026-10-13 18:07:00 INFO ] Drops: 酮凝集组 × 3\n')
+        self.write('var/state/host/20261013-180800-activity-OF_1.2-attempt-1-fight-OF_1.2.log',
+                   '[2026-10-13 18:08:10 INFO ] Fight Start\n')
+        self.write('var/state/planner/launcher-20261013-180400.json', json.dumps({
+            'schema_version': 1, 'generated_at': '2026-10-13T10:04:00Z', 'decision': 'FIGHT',
+            'selected_stage': 'DS-8', 'reason': 'ELIGIBLE_STAGE_SELECTED',
+            'activity': {'name': '测试活动'},
+            'candidates': [
+                {'stage_code': 'DS-8', 'item_id': '31093', 'eligible': True},
+                {'stage_code': 'DS-6', 'item_id': '30053', 'eligible': True},
+            ],
+            'evidence': {'execution_candidates': [{'stage_code': 'DS-8'}, {'stage_code': 'DS-6'}]}}))
+        self.write('var/data/resource/item_index.json', json.dumps({
+            '31093': {'name': '旧名称'}, '30053': {'name': '仅基础表材料'}}))
+        self.write('var/data/MaaResource/resource/item_index.json', json.dumps({
+            '31093': {'name': '新活动材料'}}))
+        run = read_run(self.root, self.run)
+        filtered = run_insights(self.root, run, only_phases={'farming'})
+        self.assertEqual(set(filtered['phases']), {'farming'})
+        farming = filtered['phases']['farming']
+        self.assertEqual([log['stage'] for log in farming['logs']], ['DS-8', 'DS-6', 'OF_1.2'])
+        materials = {row['stage']: row['material'] for row in farming['plan']['candidates']}
+        # Upper MaaResource overlay replaces base table instead of merging.
+        self.assertEqual(materials['DS-8'], '新活动材料')
+        self.assertEqual(materials['DS-6'], '30053')
+        # A symlinked overlay fails closed instead of falling back to base.
+        overlay = self.root / 'var/data/MaaResource/resource/item_index.json'
+        overlay.unlink()
+        overlay.symlink_to(self.root / 'var/data/resource/item_index.json')
+        fallback_blocked = run_insights(self.root, run, only_phases={'farming'})['phases']['farming']
+        blocked_materials = {row['stage']: row['material'] for row in fallback_blocked['plan']['candidates']}
+        self.assertEqual(blocked_materials['DS-8'], '31093')
+        self.assertEqual(blocked_materials['DS-6'], '30053')
+
 
 if __name__ == '__main__':
     unittest.main()

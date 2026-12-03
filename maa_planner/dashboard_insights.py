@@ -11,6 +11,7 @@ import math
 import os
 import re
 import stat
+from collections.abc import Collection
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -20,6 +21,7 @@ from .inventory import InventorySnapshot
 LOCAL = ZoneInfo("Asia/Shanghai")
 MAX_BYTES = 2 * 1024 * 1024
 MAX_LOGS = 64
+STAGE_CODE = r"[A-Za-z0-9][A-Za-z0-9@._-]{0,63}"
 STAMP = re.compile(r"(?P<stamp>[0-9]{8}-[0-9]{6})(?:-[0-9]+)?-(?P<kind>.+)\.log")
 LINE = re.compile(r"\[(?P<at>[0-9-]{10} [0-9:]{8}) (?P<level>INFO|WARN|ERROR)\s*\]\s*(?P<text>.*)")
 TASKS = {"StartUp": "启动游戏", "Infrast": "基建换班", "Recruit": "公开招募",
@@ -77,7 +79,10 @@ def _kind(filename: str) -> tuple[str, str | None, str | None] | None:
         return "daily", None, None
     if kind in {"award-final", "e2e-award"}:
         return "award", None, None
-    battle = re.fullmatch(r"(?:activity-[A-Za-z0-9-]+|fallback|manual)-attempt-[0-9]+-(proxy-preflight|fight)-([A-Za-z0-9-]+)", kind)
+    battle = re.fullmatch(
+        rf"(?:activity-{STAGE_CODE}|fallback|manual)-attempt-[0-9]+-(proxy-preflight|fight)-({STAGE_CODE})",
+        kind,
+    )
     if battle:
         return "farming", battle[2], "preflight" if battle[1] == "proxy-preflight" else "fight"
     return None
@@ -208,7 +213,30 @@ def _farming_plan(data: dict, names: dict) -> dict:
                       if isinstance(row, dict)], "candidates": rows}
 
 
-def run_insights(root: Path, run: dict) -> dict:
+def _log_order(log: dict) -> tuple[bool, str, str]:
+    entries = log.get("entries") or []
+    first = entries[0].get("at") if entries and isinstance(entries[0], dict) else None
+    return (not isinstance(first, str), first if isinstance(first, str) else "", str(log.get("path", "")))
+
+
+def _item_names(root: Path) -> dict[str, str]:
+    overlay = "var/data/MaaResource/resource/item_index.json"
+    base = "var/data/resource/item_index.json"
+    # Match runtime_contracts.py: promoted MaaResource overlay replaces base
+    # item_index.json rather than merging both tables.
+    target = overlay if os.path.lexists(root / overlay) else base
+    try:
+        index = _json(root, target)
+    except (OSError, ValueError, TypeError):
+        return {}
+    return {
+        key: row["name"]
+        for key, row in index.items()
+        if isinstance(row, dict) and isinstance(row.get("name"), str)
+    }
+
+
+def run_insights(root: Path, run: dict, *, only_phases: Collection[str] | None = None) -> dict:
     if run.get("status") == "invalid":
         return {"phases": {}}
     start = _time(run.get("started_at"))
@@ -221,10 +249,13 @@ def run_insights(root: Path, run: dict) -> dict:
         next_start = _time(path.name[:23])
         if next_start and start < next_start < end and path.name != run["run_id"]:
             end = next_start.replace(microsecond=0)
-    phases = {name: {"logs": [], "files": []} for name in run.get("expected_phases", [])}
+    expected = [name for name in run.get("expected_phases", []) if only_phases is None or name in only_phases]
+    phases = {name: {"logs": [], "files": []} for name in expected}
     audited_paths = {}
     for phase in run.get("phases", []):
-        bucket = phases[phase["phase"]]
+        bucket = phases.get(phase["phase"])
+        if bucket is None:
+            continue
         for evidence in phase.get("evidence_files", []):
             if not isinstance(evidence, dict):
                 continue
@@ -285,11 +316,9 @@ def run_insights(root: Path, run: dict) -> dict:
                 phases[phase]["logs"].append(log)
         except (OSError, ValueError, TypeError):
             continue
-    try:
-        index = _json(root, "var/data/resource/item_index.json")
-        names = {key: row["name"] for key, row in index.items() if isinstance(row, dict) and isinstance(row.get("name"), str)}
-    except (OSError, ValueError, TypeError):
-        names = {}
+    for bucket in phases.values():
+        bucket["logs"].sort(key=_log_order)
+    names = _item_names(root) if "farming" in phases else {}
     for phase, directory, pattern in (("farming", "var/state/planner", "launcher-*.json"),
                                        ("annihilation", "var/state/planner", "annihilation-launcher-*.json")):
         if phase not in phases:
