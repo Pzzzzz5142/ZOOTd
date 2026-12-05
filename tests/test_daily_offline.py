@@ -10,7 +10,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = (ROOT / 'scripts/run-daily.sh').read_text()
 WATCHDOG = LAUNCHER[LAUNCHER.index('daily_log_has_game_offline() {'):LAUNCHER.index('restart_waydroid_after_game_offline() {')]
-RESTART = LAUNCHER[LAUNCHER.index('restart_waydroid_after_game_offline() {'):LAUNCHER.index('run_with_timeout() {')]
+DEVICE_COMMAND = LAUNCHER[LAUNCHER.index('run_device_command() {'):LAUNCHER.index('cleanup() {')]
+RESTART = DEVICE_COMMAND + LAUNCHER[LAUNCHER.index('restart_waydroid_after_game_offline() {'):LAUNCHER.index('run_with_timeout() {')]
 DAILY = LAUNCHER[LAUNCHER.index('run_daily_routine() {'):LAUNCHER.index('annihilation_decision_is_safe() {')]
 
 

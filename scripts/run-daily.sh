@@ -401,7 +401,7 @@ import_desktop_environment() {
 }
 
 waydroid_session_is_running() {
-    timeout --signal=TERM --kill-after=2s 5s waydroid status 2>/dev/null |
+    run_device_command 5s waydroid status 2>/dev/null |
         grep -Eq '^Session:[[:space:]]+RUNNING$'
 }
 
@@ -409,7 +409,7 @@ waydroid_session_is_running() {
 # Connect to the session's own display, never the caller's desktop display.
 waydroid_surface_is_alive() {
     local display
-    display="$(timeout --signal=TERM --kill-after=2s 5s waydroid status 2>/dev/null |
+    display="$(run_device_command 5s waydroid status 2>/dev/null |
         awk -F ':[[:space:]]*' '/^Wayland display:/ { print $2; exit }')" || return 1
     [[ -n "${display}" ]] || return 1
     python3 - "${XDG_RUNTIME_DIR}" "${display}" <<'PYTHON'
@@ -451,6 +451,11 @@ repair_stale_waydroid_session() {
     die "the stale Waydroid surface owner has not released its lock"
 }
 
+run_device_command() {
+    # An ADB client can spawn a server that outlives the launcher's locks.
+    timeout --signal=TERM --kill-after=2s "$@" 8>&- 9>&-
+}
+
 cleanup() {
     local status=$?
     local attempt
@@ -484,8 +489,7 @@ cleanup() {
     fi
 
     if [[ -n "${waydroid_serial}" ]]; then
-        timeout --signal=TERM --kill-after=2s 5s \
-            adb disconnect "${waydroid_serial}" >/dev/null 2>&1 || true
+        run_device_command 5s adb disconnect "${waydroid_serial}" >/dev/null 2>&1 || true
     fi
 
     if ! remove_runtime_task_config_view; then
@@ -618,28 +622,26 @@ wait_for_waydroid() {
             return 2
         fi
 
-        status_output="$(timeout --signal=TERM --kill-after=2s 5s waydroid status 2>/dev/null || true)"
+        status_output="$(run_device_command 5s waydroid status 2>/dev/null || true)"
         if grep -Eq '^Session:[[:space:]]+RUNNING$' <<<"${status_output}" &&
            grep -Eq '^Container:[[:space:]]+RUNNING$' <<<"${status_output}"; then
             address="$(awk '/^IP address:/ { print $3; exit }' <<<"${status_output}")"
             if [[ "${address}" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
                 waydroid_serial="${address}:5555"
-                timeout --signal=TERM --kill-after=2s 8s \
-                    waydroid adb connect >/dev/null 2>&1 || true
-                adb_state="$(timeout --signal=TERM --kill-after=2s 5s adb devices 2>/dev/null |
+                run_device_command 8s waydroid adb connect >/dev/null 2>&1 || true
+                adb_state="$(run_device_command 5s adb devices 2>/dev/null |
                     awk -v serial="${waydroid_serial}" '$1 == serial { print $2; exit }')"
                 case "${adb_state}" in
                     device)
-                        boot_completed="$(timeout --signal=TERM --kill-after=2s 5s \
-                            adb -s "${waydroid_serial}" shell getprop sys.boot_completed 2>/dev/null |
+                        boot_completed="$(run_device_command 5s adb -s "${waydroid_serial}" \
+                            shell getprop sys.boot_completed 2>/dev/null |
                             tr -d '\r')"
                         if [[ "${boot_completed}" == 1 ]]; then
                             return 0
                         fi
                         ;;
                     offline)
-                        timeout --signal=TERM --kill-after=2s 5s \
-                            adb disconnect "${waydroid_serial}" >/dev/null 2>&1 || true
+                        run_device_command 5s adb disconnect "${waydroid_serial}" >/dev/null 2>&1 || true
                         ;;
                     unauthorized)
                         info "ADB authorization is waiting; accept the dialog in Waydroid"
@@ -654,7 +656,7 @@ wait_for_waydroid() {
 }
 
 network_is_ready() {
-    timeout --signal=TERM --kill-after=2s 12s adb -s "${waydroid_serial}" shell \
+    run_device_command 12s adb -s "${waydroid_serial}" shell \
         "curl -kfsSI --connect-timeout 4 --max-time 8 '${network_test_url}' >/dev/null" \
         >/dev/null 2>&1
 }
@@ -698,7 +700,7 @@ prepare_waydroid_device() {
         if (( wait_status == 2 )); then
             die "Waydroid UI exited during startup; inspect ${waydroid_ui_log}"
         fi
-        if timeout --signal=TERM --kill-after=2s 5s adb devices 2>/dev/null |
+        if run_device_command 5s adb devices 2>/dev/null |
            awk -v serial="${waydroid_serial}" '$1 == serial && $2 == "unauthorized" { found = 1 } END { exit !found }'; then
             die "ADB is unauthorized; accept the debugging dialog in Waydroid and retry"
         fi
@@ -706,21 +708,18 @@ prepare_waydroid_device() {
     fi
 
     info "ADB is ready: ${waydroid_serial}"
-    timeout --signal=TERM --kill-after=2s 10s waydroid prop set persist.waydroid.width "${display_width}"
-    timeout --signal=TERM --kill-after=2s 10s waydroid prop set persist.waydroid.height "${display_height}"
-    timeout --signal=TERM --kill-after=2s 10s waydroid prop set persist.waydroid.multi_windows false
-    timeout --signal=TERM --kill-after=2s 10s \
-        adb -s "${waydroid_serial}" shell wm size "${display_width}x${display_height}"
+    run_device_command 10s waydroid prop set persist.waydroid.width "${display_width}"
+    run_device_command 10s waydroid prop set persist.waydroid.height "${display_height}"
+    run_device_command 10s waydroid prop set persist.waydroid.multi_windows false
+    run_device_command 10s adb -s "${waydroid_serial}" shell wm size "${display_width}x${display_height}"
 
-    size_output="$(timeout --signal=TERM --kill-after=2s 10s \
-        adb -s "${waydroid_serial}" shell wm size | tr -d '\r')"
+    size_output="$(run_device_command 10s adb -s "${waydroid_serial}" shell wm size | tr -d '\r')"
     if ! grep -Eq "(Override|Physical) size: ${display_width}x${display_height}$" <<<"${size_output}"; then
         die "failed to set Waydroid resolution to ${display_width}x${display_height}: ${size_output}"
     fi
     info "Waydroid resolution: ${display_width}x${display_height}"
 
-    package_path="$(timeout --signal=TERM --kill-after=2s 10s \
-        adb -s "${waydroid_serial}" shell pm path "${official_package}" 2>/dev/null |
+    package_path="$(run_device_command 10s adb -s "${waydroid_serial}" shell pm path "${official_package}" 2>/dev/null |
         tr -d '\r' || true)"
     grep -Fq 'package:' <<<"${package_path}" ||
         die "official Arknights package is not installed: ${official_package}"
@@ -787,8 +786,7 @@ restart_waydroid_after_game_offline() {
     local attempt
     info "confirmed startup fault; rebuilding Waydroid once before the replacement attempt"
     if [[ -n "${waydroid_serial}" ]]; then
-        timeout --signal=TERM --kill-after=2s 10s \
-            adb -s "${waydroid_serial}" shell am force-stop "${official_package}" || true
+        run_device_command 10s adb -s "${waydroid_serial}" shell am force-stop "${official_package}" || true
     fi
     timeout --signal=TERM --kill-after=5s 20s waydroid session stop ||
         die "could not stop Waydroid for the startup fault retry"

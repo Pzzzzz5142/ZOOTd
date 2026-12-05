@@ -77,6 +77,43 @@ printf 'owned=%s\n' "$session_started_by_launcher"
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(calls, '')
 
+    def test_readiness_timeout_adb_probe_cannot_pass_run_locks_to_its_server(self):
+        prepare = LAUNCHER[LAUNCHER.index('prepare_waydroid_device() {'):
+                           LAUNCHER.index('daily_log_has_game_offline() {')]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            adb = root / 'adb'
+            adb.write_text('''#!/bin/bash
+exec >>"$TEST_ROOT/adb-calls"
+echo "$*"
+for lock in "$TEST_ROOT"/var/run/{maa-daily,zootd}.lock; do
+    if flock -n "$lock" true; then
+        echo "unlocked $lock"
+    fi
+    for fd in /proc/self/fd/*; do
+        if [[ "$fd" -ef "$lock" ]]; then
+            echo "inherited $lock"
+        fi
+    done
+done
+''')
+            adb.chmod(0o755)
+            result, _ = self.run_session(root, action=prepare + '''
+mkdir -p "$project_root/var/state/host"
+exec 8>"$project_root/var/run/zootd.lock"
+exec 9>"$project_root/var/run/maa-daily.lock"
+flock -n 8
+flock -n 9
+waydroid_serial=""
+import_desktop_environment() { :; }
+repair_stale_waydroid_session() { :; }
+wait_for_waydroid() { return 1; }
+prepare_waydroid_device
+''')
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('Waydroid did not become ready', result.stderr)
+            self.assertEqual((root / 'adb-calls').read_text().splitlines(), ['devices'])
+
     def test_failed_stop_blocks_replacement(self):
         for stop in ('error', 'stuck'):
             with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
