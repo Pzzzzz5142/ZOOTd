@@ -146,7 +146,7 @@ run_raw_task() {
     exec 9>"${lock_dir}/zootd.lock"
     flock -n 9 || die "another zootd run is already active"
 
-    if waydroid_session_is_running; then
+    if waydroid_session_is_running 9>&-; then
         session_was_running=true
     fi
 
@@ -155,14 +155,14 @@ run_raw_task() {
     info "MAA log: ${log_file}"
 
     set +e
-    "${maa}" --batch --log-file="${log_file}" run "${task}" --profile "${profile}"
+    "${maa}" --batch --log-file="${log_file}" run "${task}" --profile "${profile}" 9>&-
     status=$?
     set -e
 
     if (( status != 0 )); then
         if [[ "${MAA_HOST_CLEANUP_ON_FAILURE}" == true && "${session_was_running}" == false ]]; then
             info "run failed; stopping the Waydroid session started for this run"
-            waydroid session stop >/dev/null 2>&1 || true
+            waydroid session stop 9>&- >/dev/null 2>&1 || true
         fi
         die "task failed with status ${status}; inspect ${log_file}"
     fi
