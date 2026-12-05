@@ -18,7 +18,7 @@ class LauncherSignalTests(unittest.TestCase):
         # operations and the planner so no test touches the game or a model.
         stop = launcher[launcher.index("stop_daily_attempt() {"):
                         launcher.index("run_daily_attempt() {")]
-        section = stop + launcher[launcher.index("cleanup() {"):
+        section = stop + launcher[launcher.index("run_device_command() {"):
                            launcher.index("wait_for_waydroid() {")]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
