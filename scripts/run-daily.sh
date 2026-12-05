@@ -172,7 +172,7 @@ render_runtime_task() {
     ensure_runtime_task_config_view
     destination="${runtime_task_config_dir}/tasks/${task_name}.toml"
     "${planner}" render-runtime-task --task "${task_name}" --value "${value}" \
-        --output "${destination}" >/dev/null ||
+        --output "${destination}" 8>&- 9>&- >/dev/null ||
         die "could not render non-interactive task=${task_name} value=${value}"
 }
 
@@ -397,7 +397,7 @@ import_desktop_environment() {
                 fi
                 ;;
         esac
-    done < <(systemctl --user show-environment 2>/dev/null || true)
+    done < <(systemctl --user show-environment 8>&- 9>&- 2>/dev/null || true)
 }
 
 waydroid_session_is_running() {
@@ -412,7 +412,7 @@ waydroid_surface_is_alive() {
     display="$(run_device_command 5s waydroid status 2>/dev/null |
         awk -F ':[[:space:]]*' '/^Wayland display:/ { print $2; exit }')" || return 1
     [[ -n "${display}" ]] || return 1
-    python3 - "${XDG_RUNTIME_DIR}" "${display}" <<'PYTHON'
+    python3 - "${XDG_RUNTIME_DIR}" "${display}" 8>&- 9>&- <<'PYTHON'
 import os
 import socket
 import sys
@@ -434,7 +434,7 @@ repair_stale_waydroid_session() {
     info "Waydroid reports RUNNING but its display is unavailable; stopping the stale session"
     # Own cleanup from this point, including failed/interrupted replacement.
     session_started_by_launcher=true
-    timeout --signal=TERM --kill-after=5s 20s waydroid session stop ||
+    timeout --signal=TERM --kill-after=5s 20s waydroid session stop 8>&- 9>&- ||
         die "could not stop the stale Waydroid session"
     if waydroid_session_is_running; then
         die "Waydroid still reports RUNNING after stale session cleanup"
@@ -499,7 +499,7 @@ cleanup() {
     if [[ "${session_started_by_launcher}" == true ]] && waydroid_session_is_running; then
         info "stopping the Waydroid session started by this launcher"
         if ! timeout --signal=TERM --kill-after=5s 15s \
-            waydroid session stop >/dev/null 2>&1; then
+            waydroid session stop 8>&- 9>&- >/dev/null 2>&1; then
             cleanup_ok=false
         fi
         if waydroid_session_is_running; then
@@ -700,7 +700,8 @@ prepare_waydroid_device() {
         if (( wait_status == 2 )); then
             die "Waydroid UI exited during startup; inspect ${waydroid_ui_log}"
         fi
-        if run_device_command 5s adb devices 2>/dev/null |
+        if [[ -n "${waydroid_serial}" ]] &&
+           run_device_command 5s adb devices 2>/dev/null |
            awk -v serial="${waydroid_serial}" '$1 == serial && $2 == "unauthorized" { found = 1 } END { exit !found }'; then
             die "ADB is unauthorized; accept the debugging dialog in Waydroid and retry"
         fi
@@ -788,7 +789,7 @@ restart_waydroid_after_game_offline() {
     if [[ -n "${waydroid_serial}" ]]; then
         run_device_command 10s adb -s "${waydroid_serial}" shell am force-stop "${official_package}" || true
     fi
-    timeout --signal=TERM --kill-after=5s 20s waydroid session stop ||
+    timeout --signal=TERM --kill-after=5s 20s waydroid session stop 8>&- 9>&- ||
         die "could not stop Waydroid for the startup fault retry"
     if waydroid_session_is_running; then
         die "Waydroid is still running after the GameOffline session stop"
@@ -1635,7 +1636,7 @@ select_daily_drone_policy_from_snapshot() {
         return 1
     fi
     selected="$(timeout --signal=TERM --kill-after=2s 1m "${planner}" \
-        select-drones --current-game-day --threshold "${drone_threshold}" --value-only 2>/dev/null || true)"
+        select-drones --current-game-day --threshold "${drone_threshold}" --value-only 8>&- 9>&- 2>/dev/null || true)"
     case "${selected}" in
         PureGold)
             drone_mode=PureGold
