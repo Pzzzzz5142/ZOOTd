@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [恢复](recovery.md) · [运维](operations.md)
 
-Version: 1
+Version: 2
 
 本文件是自动规则维护 agent 必须读取并核对 SHA-256 的契约。操作者已明确授权：新增的合规规则代码也自动通过 PR squash 合并、同步并上线。该授权只属于下面的规则维护流程；原来的事故恢复 agent 仍遵守自己的[恢复 scope](llm-recovery-scope.md)，不能合并 PR。
 
@@ -25,7 +25,7 @@ Maintenance agent instructions (normative):
 3. A changed rule must change its actual recognition conditions, preserve other rules, and include positive and at least three negative replay cases. Cover stale/missing/unknown native evidence and relevant known counterexamples. Never weaken evidence, execution budgets, recurrence gates, success verification, pause thresholds or the fixed test suite. Do not modify existing historical evidence or create fake incident records. Historical failure counts without a precise primary signal do not justify a new fix.
 4. Return structured status `changed` or `no-safe-fix` with a concise Chinese summary. Do not commit, push, open or merge PRs, or send notifications yourself. The deterministic controller owns all publication steps and the final Bark notification.
 
-controller 每周最多启动一次维护 SDK，最长 10 分钟。只有跨日期持续失败才进入复查；缺少原生证据时保留观察，不凭模型摘要启用规则。生成的修改须通过：路径白名单、纯字面量规则解析、版本与实际条件变更检查、正反例回放、历史独立原生样本匹配、已失败干预的反例排除，以及未被修改的完整离线 unittest。
+controller 每周最多启动一次维护代理（Antigravity CLI `agy`，默认模型 `gemini-4-neon-xhigh`，启用隔离 terminal sandbox 并禁止网络与非工作区写入），最长 10 分钟。只有跨日期持续失败才进入复查；缺少原生证据时保留观察，不凭模型摘要启用规则。生成的修改须通过：路径白名单、纯字面量规则解析、版本与实际条件变更检查、正反例回放、历史独立原生样本匹配、已失败干预的反例排除，以及未被修改的完整离线 unittest。
 
 通过后 controller 在独立分支 commit、push、创建 PR，核对准确 head/base 和 GitHub checks，遵守分支保护，以 squash 合并并 `git pull --rebase` 同步干净的 `main`。根工作区有开发改动、base 已变化、PR 身份或检查不符时暂停发布并保留候选，不 force-push、不管理员绕过。规则不含可执行命令或动态宿主权限；新增探针、动作或监控机制本身不属于无人值守自动修改范围。
 
@@ -46,4 +46,4 @@ controller 每周最多启动一次维护 SDK，最长 10 分钟。只有跨日�
 systemctl --user status zootd-fallback-monitor.timer
 ```
 
-这里的观测与评估不启动游戏；真实效果样本来自以后原本就获授权的托管运行。测试使用合成原生日志、临时 Git 仓库和 fake SDK/GitHub，不为验证机制制造真实故障或消耗理智。
+这里的观测与评估不启动游戏；真实效果样本来自以后原本就获授权的托管运行。测试使用合成原生日志、临时 Git 仓库和 fake agent/GitHub，不为验证机制制造真实故障或消耗理智。

@@ -73,7 +73,7 @@ required_on_exception = true
 command = ["/home/pzzzzz/Projects/zootd/bin/zootd-codex-supervisor"]
 timeout_seconds = 90
 recovery_enabled = true
-recovery_command = ["/home/pzzzzz/Projects/zootd/bin/zootd-codex-recovery"]
+recovery_command = ["/home/pzzzzz/Projects/zootd/bin/zootd-agy-recovery"]
 # Allow waiting through morning maintenance and then completing a full retry.
 # Scheduled recovery still shares the outer service's 590-minute total limit.
 recovery_timeout_seconds = 32400

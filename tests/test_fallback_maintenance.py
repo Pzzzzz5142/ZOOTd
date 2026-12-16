@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from maa_planner import fallback_maintenance as maintenance
+from maa_planner.agy_cli import AgyCLIRequest, DEFAULT_AGY_MODEL
 from maa_planner.fallback_signals import revision, rules
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,9 +79,18 @@ class MaintenanceTests(unittest.TestCase):
             real_run = maintenance._run
             head = branch = None
 
-            def sdk(request):
+            def agent(request):
+                self.assertIsInstance(request, AgyCLIRequest)
+                self.assertEqual(request.model, DEFAULT_AGY_MODEL)
+                self.assertEqual(request.model, 'gemini-4-neon-xhigh')
                 self.assertEqual(request.sandbox, 'workspace-write')
-                self.assertIn('sandbox_workspace_write.network_access=false', request.config_overrides)
+                self.assertTrue(request.settings['enableTerminalSandbox'])
+                self.assertFalse(request.settings['allowNonWorkspaceAccess'])
+                self.assertEqual(request.settings['toolPermission'], 'proceed-in-sandbox')
+                self.assertEqual(
+                    set(request.settings['permissions']['deny']),
+                    {'mcp(*)', 'read_url(*)', 'execute_url(*)'},
+                )
                 self.assertNotEqual(request.cwd, root)
                 self.assertNotIn('DISPLAY', request.environment)
                 self.assertIn('verify SHA-256', request.prompt)
@@ -114,7 +124,7 @@ class MaintenanceTests(unittest.TestCase):
 
             with patch.object(maintenance, '_run', side_effect=command), \
                  patch('maa_planner.auto_fallback.notify', return_value=True) as notify:
-                result = maintenance.improve_rules(root, self.assessment(root), sdk_runner=sdk)
+                result = maintenance.improve_rules(root, self.assessment(root), agent_runner=agent)
             self.assertEqual(result['status'], 'deployed', result)
             self.assertEqual(rules(root)[0]['version'], 2)
             self.assertEqual(self.git(root, 'status', '--porcelain'), '')
@@ -129,7 +139,7 @@ class MaintenanceTests(unittest.TestCase):
                 root = self.repo(temp)
                 base = self.git(root, 'rev-parse', 'HEAD')
 
-                def sdk(request):
+                def agent(request):
                     if change == 'executable':
                         (request.cwd / 'maa_planner/fallback_rules.py').write_text('import os\nRULES=[]')
                     elif change in {'guard', 'committed'}:
@@ -143,7 +153,7 @@ class MaintenanceTests(unittest.TestCase):
                     return json.dumps({'status': 'changed', 'summary': 'candidate'})
 
                 with patch('maa_planner.auto_fallback.notify', return_value=True):
-                    result = maintenance.improve_rules(root, self.assessment(root), sdk_runner=sdk)
+                    result = maintenance.improve_rules(root, self.assessment(root), agent_runner=agent)
                 self.assertEqual(result['status'], 'rejected')
                 self.assertEqual(self.git(root, 'rev-parse', 'HEAD'), base)
                 self.assertEqual(self.git(root, 'status', '--porcelain'), '')

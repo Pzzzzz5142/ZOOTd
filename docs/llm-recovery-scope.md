@@ -1,14 +1,15 @@
 # ZOOTd unattended recovery scope
 
-Version: 17
+Version: 18
 
-This file is the operational contract and FAQ for the Codex recovery agent. It
-is tracked in Git, its SHA-256 is included in every recovery incident, and the
-controller independently checks the result. The recovery process is
-intentionally started through the Codex SDK with `Sandbox.full_access` and
-`ApprovalMode.deny_all`: there is no Codex filesystem sandbox and no command
-approval gate. This document defines the operational mission and stopping
-conditions; it is not a technical sandbox.
+This file is the operational contract and FAQ for the Antigravity CLI (`agy`)
+operational recovery agent (default model `gemini-4-neon-xhigh`). It is tracked
+in Git, its SHA-256 is included in every recovery incident, and the controller
+independently checks the result. The recovery process is intentionally started
+through `agy` with `--dangerously-skip-permissions` and terminal sandbox
+disabled (`enableTerminalSandbox=false`, `allowNonWorkspaceAccess=true`): there
+is no CLI filesystem sandbox and no command approval gate. This document defines
+the operational mission and stopping conditions; it is not a technical sandbox.
 
 ## Reading this contract
 

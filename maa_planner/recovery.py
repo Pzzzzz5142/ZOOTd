@@ -780,7 +780,7 @@ def _incident_evidence(
         "scope": {
             "path": "docs/llm-recovery-scope.md",
             "sha256": sha256_bytes(scope_bytes),
-            "version": 17,
+            "version": 18,
         },
         "controller_repository": controller_repository,
         "repair_policy": {
@@ -800,7 +800,7 @@ def _incident_evidence(
         "agent_session": {
             "ephemeral": False,
             "thread_state_path": (
-                f"var/state/recovery/{failed_run_id}/codex-thread.json"
+                f"var/state/recovery/{failed_run_id}/agy-conversation.json"
             ),
         },
         "reentrancy_policy": {
@@ -854,7 +854,7 @@ def _run_adapter(
     if not command:
         raise RecoveryError("recovery command is empty")
     child_env = os.environ.copy()
-    child_env["MAA_CODEX_RECOVERY_TIMEOUT_SECONDS"] = str(timeout_seconds)
+    child_env["MAA_AGY_RECOVERY_TIMEOUT_SECONDS"] = str(timeout_seconds)
     try:
         completed = runner(
             tuple(command),

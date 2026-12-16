@@ -11,8 +11,8 @@
 - `bin/zootd-maa`：使用项目隔离目录的 maa-cli 入口。
 - `bin/zootd-planner`：来源同步、库存解析、规划和能力账本 CLI。
 - `bin/zootd`：统一宿主入口；`run` 转入完整启动器。
-- `bin/zootd-codex-advisor` / `bin/zootd-codex-supervisor`：分别承载规划 NOOP 诊断和非完整模式异常分类；两者均为只读结构化 adapter。
-- `bin/zootd-codex-recovery`：完整 run 失败后的无 sandbox 操作型恢复 adapter。
+- `bin/zootd-codex-advisor` / `bin/zootd-codex-supervisor`：分别承载规划 NOOP 诊断和非完整模式异常分类；两者均为基于 Codex SDK 的只读结构化 adapter。
+- `bin/zootd-agy-recovery`：完整 run 失败后的无 sandbox 操作型恢复 adapter，经 `maa_planner/agy_cli.py` 调用 Antigravity CLI（默认 `gemini-4-neon-xhigh`）；持续故障规则维护（`maa_planner/fallback_maintenance.py`）复用同一 `agy` 适配边界并启用隔离 sandbox。
 - `pyproject.toml` / `.venv/`：由 `uv` 管理的官方 Python Codex SDK 与 Copilot 导航/证明视觉依赖的项目本地运行环境；不固定 SDK 版本，随最新稳定版升级，SDK 自动安装配套 Codex runtime。因 05:00 定时器会自动升级浮动依赖且受管运行要求干净 Git 工作树，本机 `uv.lock` 纳入 `.gitignore`。Copilot 父进程和 worker 使用同一解释器，在设备及预算操作前检查所需模块；新增证明依赖时同步更新直接依赖声明和该检查。
 - `scripts/run-daily.sh`：Waydroid、自动刷图和 daily 的一键编排。
 - `maa_planner/dashboard.py` / `dashboard_insights.py` / `skland_monitor.py` / `web/`：默认监听所有 IPv4 接口的标准库 HTTP 服务与无构建步骤的中文 Web 面板；本轮日志、库存和规划的只读解释独立于成功验收，森空岛后台同步独立于运行证据。`tests/test_dashboard.py` 验证历史证据、分页及只读 HTTP 边界；`tests/test_dashboard_insights.py` 验证文件哈希、运行窗口、完整刷图路线、明细缺失与字段最小化；`tests/test_skland_monitor.py` 验证监控字段最小化、周期、并发、旧数据与错误边界。
@@ -86,7 +86,7 @@ PRTS 例外仅指实际获取的现成作业。用 PRTS 查询关卡、敌人或
 
 ## 测试策略
 
-当前测试套件覆盖：无人登录的 service 与任务边界、非交互运行时任务参数、单进程 Depot 和单次来源刷新、MAA 活动窗口与库存共同授权刷图、活动后理智尾数回退、不安全输入 fail closed、剿灭与能力账本、Depot/HTTP 缓存完整性、只读顾问、绑定事故身份的无 sandbox 持久恢复 SDK 请求与同线程运输重试、历史成功防伪装、修复文件白名单、所有阶段可重入、scope blocker、升级前后事故差异、自选修复分支/PR 的独立校验、整轮成功校验、阶段历史哈希链，以及 Core＋资源整代原子更新、generation receipt 与显式回滚。
+当前测试套件覆盖：无人登录的 service 与任务边界、非交互运行时任务参数、单进程 Depot 和单次来源刷新、MAA 活动窗口与库存共同授权刷图、活动后理智尾数回退、不安全输入 fail closed、剿灭与能力账本、Depot/HTTP 缓存完整性、只读顾问、绑定事故身份的无 sandbox 持久恢复 `agy` 请求与同会话运输重试、历史成功防伪装、修复文件白名单、所有阶段可重入、scope blocker、升级前后事故差异、自选修复分支/PR 的独立校验、整轮成功校验、阶段历史哈希链，以及 Core＋资源整代原子更新、generation receipt 与显式回滚。
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m unittest discover -s tests -v
