@@ -324,11 +324,9 @@ class HighLevelRequirementTests(unittest.TestCase):
         self.assertIn(" supervisor-recover-run --run-id ", launcher)
         self.assertIn("--defer-to-recovery", launcher)
         recovery_scope = (ROOT / "docs/llm-recovery-scope.md").read_text()
-        self.assertIn(
-            "`Sandbox.full_access`", recovery_scope
-        )
-        self.assertIn("`ApprovalMode.deny_all`", recovery_scope)
-        self.assertIn("is no Codex filesystem sandbox", recovery_scope)
+        self.assertIn("`gemini-4-neon-xhigh`", recovery_scope)
+        self.assertIn("`--dangerously-skip-permissions`", recovery_scope)
+        self.assertIn("no CLI filesystem sandbox", recovery_scope)
         self.assertIn("正在获取更新", recovery_scope)
         self.assertIn("No saved proxy", recovery_scope)
         self.assertIn(
@@ -494,13 +492,19 @@ class HighLevelRequirementTests(unittest.TestCase):
         self.assertIn("runtime-rollback", host)
 
         sdk = (ROOT / "maa_planner/codex_sdk.py").read_text()
-        recovery_adapter = (ROOT / "maa_planner/codex_recovery.py").read_text()
+        agy_cli = (ROOT / "maa_planner/agy_cli.py").read_text()
+        recovery_adapter = (ROOT / "maa_planner/agy_recovery.py").read_text()
         self.assertIn("AsyncCodex", sdk)
         self.assertIn("output_schema=dict(request.output_schema)", sdk)
         self.assertIn("thread_resume", sdk)
         self.assertNotIn("subprocess", sdk)
-        self.assertIn("ephemeral=False", recovery_adapter)
+        self.assertIn('DEFAULT_AGY_MODEL = "gemini-4-neon-xhigh"', agy_cli)
+        self.assertIn("--json-schema", agy_cli)
+        self.assertIn("--conversation", agy_cli)
+        self.assertIn("agy-conversation.json", recovery_adapter)
         self.assertFalse((ROOT / "maa_planner/codex_exec.py").exists())
+        self.assertFalse((ROOT / "maa_planner/codex_recovery.py").exists())
+        self.assertFalse((ROOT / "bin/zootd-codex-recovery").exists())
         pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
         dependencies = set(pyproject["project"]["dependencies"])
         self.assertTrue({"openai-codex", "numpy", "opencv-python",
@@ -510,11 +514,14 @@ class HighLevelRequirementTests(unittest.TestCase):
         for adapter_name in (
             "zootd-codex-advisor",
             "zootd-codex-supervisor",
-            "zootd-codex-recovery",
         ):
             adapter = (ROOT / "bin" / adapter_name).read_text()
             self.assertIn(".venv/bin/python", adapter)
             self.assertNotIn("codex exec", adapter)
+        agy_recovery_bin = (ROOT / "bin/zootd-agy-recovery").read_text()
+        self.assertIn("maa_planner.agy_recovery", agy_recovery_bin)
+        self.assertIn("codex-sdk.lock", agy_recovery_bin)
+        self.assertIn("maa_planner.agy_cli doctor", host)
         self.assertNotIn("MAA_CODEX_BIN", host)
 
         runtime_timer = (ROOT / "systemd/zootd-runtime-update.timer").read_text()

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+mkdir -p -- "${project_root}/var/run"
+exec 7>"${project_root}/var/run/codex-sdk.lock"
+flock -s 7
+python_bin="${MAA_AGY_PYTHON:-${project_root}/.venv/bin/python}"
+if [[ ! -x "${python_bin}" ]]; then
+    python_bin="$(command -v python3 || true)"
+fi
+[[ -n "${python_bin}" && -x "${python_bin}" ]] || {
+    printf 'Python runtime is unavailable for zootd-agy-recovery.\n' >&2
+    exit 1
+}
+cd -- "${project_root}"
+exec "${python_bin}" -m maa_planner.agy_recovery "$@"

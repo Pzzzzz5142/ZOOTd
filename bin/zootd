@@ -6,7 +6,7 @@ maa="${project_root}/bin/zootd-maa"
 planner="${project_root}/bin/zootd-planner"
 advisor_adapter="${project_root}/bin/zootd-codex-advisor"
 supervisor_adapter="${project_root}/bin/zootd-codex-supervisor"
-recovery_adapter="${project_root}/bin/zootd-codex-recovery"
+recovery_adapter="${project_root}/bin/zootd-agy-recovery"
 daily_launcher="${project_root}/scripts/run-daily.sh"
 runtime_updater="${project_root}/scripts/update-maa-runtime.sh"
 host_config="${project_root}/config/host.env"
@@ -222,6 +222,8 @@ doctor() {
             "${sdk_python}" >&2
         failed=1
     fi
+    PYTHONPATH="${project_root}" \
+        python3 -m maa_planner.agy_cli doctor || failed=1
 
     waydroid status || failed=1
 

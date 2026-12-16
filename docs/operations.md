@@ -6,7 +6,7 @@
 
 ## 初始化
 
-当前 systemd 单元使用 `%h/Projects/zootd`，`config/farming.toml` 中三个 adapter 命令使用绝对路径。迁移目录或用户时要同步调整这些路径。宿主需已有 Waydroid、Docker、Python 3 和 systemd；脚本不会代装游戏或完成账号登录。SDK 登录态需预先可用，`doctor` 会检查。
+当前 systemd 单元使用 `%h/Projects/zootd`，`config/farming.toml` 中三个 adapter 命令使用绝对路径。迁移目录或用户时要同步调整这些路径。宿主需已有 Waydroid、Docker、Python 3、systemd 和已登录的 Antigravity CLI（`agy`）；脚本不会代装游戏或完成账号登录。Codex SDK 与 `agy` 登录态需预先可用，`doctor` 会检查。
 
 ```bash
 ./scripts/bootstrap.sh
@@ -35,7 +35,7 @@ Android 弹出调试授权时勾选“始终允许”。`probe` 应确认 ADB �
 
 ## 旧版本名称迁移
 
-项目目录和 systemd 单元前缀现统一为 `zootd`，显示模式变量为 `ZOOTD_DISPLAY_MODE`，Hyprland 窗口标签为 `zootd`。主命令为 `bin/zootd`，规划器为 `bin/zootd-planner`，诊断与恢复入口为 `bin/zootd-codex-*`，MAA 包装入口为 `bin/zootd-maa`；上游 MAA 二进制仍为 `.local/bin/maa`。GitHub 仓库名称和 Git remote 不随本地部署迁移。
+项目目录和 systemd 单元前缀现统一为 `zootd`，显示模式变量为 `ZOOTD_DISPLAY_MODE`，Hyprland 窗口标签为 `zootd`。主命令为 `bin/zootd`，规划器为 `bin/zootd-planner`，只读诊断入口为 `bin/zootd-codex-*`，操作型恢复入口为 `bin/zootd-agy-recovery`，MAA 包装入口为 `bin/zootd-maa`；上游 MAA 二进制仍为 `.local/bin/maa`。GitHub 仓库名称和 Git remote 不随本地部署迁移。
 
 已有部署应在任务空闲时按以下顺序迁移；安装器只安装新单元，不会自动清理旧名称的定时器：
 
