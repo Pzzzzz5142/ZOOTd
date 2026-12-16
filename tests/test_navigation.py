@@ -537,6 +537,58 @@ class NavigationCliTests(unittest.TestCase):
             'task': 'ZootdStageConfirmed', 'algorithm': 'OcrDetect', 'action': 'DoNothing',
             'result': {'text': 'NL-9'}}), event(10002), event(3, finished_tasks=[4])]
 
+    def test_official_bounded_swipe_requires_same_chain_map_click_and_panel(self):
+        # Reduced UR-8 trace. The opening subtask swipes to the end of
+        # the map before control returns to the enclosing stage task.
+        route = {'provider': 'maa', 'code': 'UR-8'}
+
+        def event(message, **fields):
+            return {'message': message, 'details': {
+                'uuid': 'device', 'taskid': 5, 'taskchain': 'Custom', **fields}}
+
+        def process(message, first, task, action, algorithm, **extra):
+            return event(message, first=[first], subtask='ProcessTask', details={
+                'task': task, 'action': action, 'algorithm': algorithm, **extra})
+
+        swipe = 'ChapterSwipeToTheRight'
+        opening = dict(first=['UR-8@UR-OpenOpt'], pre_task='UR-8@' + swipe, subtask='ProcessTask')
+        count = dict(task=swipe, exec_times=10, max_times=10)
+        result = {'text': 'UR-8'}
+        events = [
+            event(10001),
+            *[event(m, **opening, details=dict(count, action='Swipe', algorithm='JustReturn'))
+              for m in (20001, 20002)],
+            event(20003, **opening, what='ExceededLimit', details=count),
+            process(20002, 'UR-8', 'UR-8', 'DoNothing', 'JustReturn'),
+            *[process(m, 'UR-8', 'SideStoryStage', 'ClickSelf', 'OcrDetect', result=result.copy())
+              for m in (20001, 20002)],
+            process(20002, 'ZootdNavigate', 'ZootdNavigate', 'DoNothing', 'JustReturn'),
+            *[process(m, 'ZootdNavigate', 'ZootdStageConfirmed', 'DoNothing', 'OcrDetect',
+                      result=result.copy()) for m in (20001, 20002)],
+            event(10002), event(3, finished_tasks=[5]),
+        ]
+        self.assertTrue(navigation_complete(events, 'UR-8', route=route))
+        stats = {'message': 2, 'details': {'uuid': 'device', 'what': 'EmulatorFPS', 'details': {}}}
+        self.assertTrue(navigation_complete(events[:2] + [stats] + events[2:], 'UR-8', route=route))
+        self.assertFalse(navigation_complete(events[:3] + [copy.deepcopy(events[3])] + events[3:],
+                                             'UR-8', route=route))
+        for other in (None, dict(route, provider='custom'), dict(route, code='UR-7')):
+            self.assertFalse(navigation_complete(events, 'UR-8', route=other))
+        for i in range(len(events)):
+            with self.subTest(index=i):
+                if i != 3:  # Without a Runout ordinary navigation rules apply.
+                    self.assertFalse(navigation_complete(events[:i] + events[i + 1:], 'UR-8', route=route))
+                changed = copy.deepcopy(events)
+                changed[i]['details']['uuid'] = 'other'
+                self.assertFalse(navigation_complete(changed, 'UR-8', route=route))
+        for i, fields in [(3, {'task': 'SwipeToStage'}), (3, {'action': 'Stop'}),
+                          (3, {'exec_times': 9}), (3, {'max_times': 10.0}),
+                          (2, {'exec_times': True}), (6, {'result': {'text': 'UR-7'}}),
+                          (9, {'result': {'text': 'UR-7'}})]:
+            changed = copy.deepcopy(events)
+            changed[i]['details']['details'].update(fields)
+            self.assertFalse(navigation_complete(changed, 'UR-8', route=route))
+
     def test_handled_startup_runout_is_not_navigation_failure_or_target_evidence(self):
         for task, executions, limit in [('ReturnButton', 0, 0), ('StartButton1', 0, 0),
                                         ('StartUp', 3, 3), ('FutureOptionalStep', 5, 5),
