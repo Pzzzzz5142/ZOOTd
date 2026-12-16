@@ -127,6 +127,60 @@ def _setup_guard_stop(message, value):
                 and detail.get('action') == 'Stop'))
 
 
+def _official_swipe_runout(chain, notification, code, route, active):
+    """A bounded chapter swipe may end normally before the official stage click."""
+    if (not route or route.get('provider') != 'maa' or route.get('code') != code
+            or not active or not active[0] or active[1] < 0):
+        return False
+    # Require the observed final swipe pair, its Runout, and the whole
+    # continuation through the exact map click and detail in this same chain.
+    swipe = 'ChapterSwipeToTheRight'
+    opening = f"{code}@{code.split('-')[0]}-OpenOpt"
+    expected = [
+        (20001, opening, swipe, 'Swipe', 'JustReturn'),
+        (20002, opening, swipe, 'Swipe', 'JustReturn'),
+        (20003, opening, swipe, None, None),
+        (20002, code, code, 'DoNothing', 'JustReturn'),
+        (20001, code, 'SideStoryStage', 'ClickSelf', 'OcrDetect'),
+        (20002, code, 'SideStoryStage', 'ClickSelf', 'OcrDetect'),
+        (20002, 'ZootdNavigate', 'ZootdNavigate', 'DoNothing', 'JustReturn'),
+        (20001, 'ZootdNavigate', 'ZootdStageConfirmed', 'DoNothing', 'OcrDetect'),
+        (20002, 'ZootdNavigate', 'ZootdStageConfirmed', 'DoNothing', 'OcrDetect'),
+        (10002, None, None, None, None),
+        (3, None, None, None, None),
+    ]
+    sequence = [e for e in chain
+                if not device_statistics(e['message'], e['details'], active[0])][-len(expected):]
+    if len(sequence) != len(expected) or sequence[2] is not notification:
+        return False
+    limit = notification['details']['details'].get('max_times')
+    if type(limit) is not int or limit <= 0:
+        return False
+    for event, (msg, first, task, action, algorithm) in zip(sequence, expected):
+        value = event['details']
+        if (event['message'] != msg or value.get('taskchain') != 'Custom'
+                or type(value.get('taskid')) is not int
+                or (value.get('uuid'), value.get('taskid')) != active):
+            return False
+        if not task:
+            continue  # The caller validates the final task list.
+        detail = value.get('details')
+        if (not isinstance(detail, dict) or value.get('subtask') != 'ProcessTask'
+                or value.get('first') != [first] or detail.get('task') != task
+                or detail.get('action') != action or detail.get('algorithm') != algorithm):
+            return False
+        if task == swipe:
+            if (value.get('pre_task') != f'{code}@{swipe}'
+                    or any(type(detail.get(k)) is not int or detail[k] != limit
+                           for k in ('exec_times', 'max_times'))):
+                return False
+        elif algorithm == 'OcrDetect':
+            result = detail.get('result')
+            if not isinstance(result, dict) or result.get('text') != code:
+                return False
+    return True
+
+
 def navigation_complete(events, code, *, route=None):
     """Bind target OCR to the same completed Custom chain and final task list."""
     active = completed = None
@@ -139,6 +193,10 @@ def navigation_complete(events, code, *, route=None):
         msg, value = event['message'], event['details']
         key = (value.get('uuid'), value.get('taskid'))
         detail = value.get('details', {})
+        if (msg == 20003 and value.get('what') == 'ExceededLimit'
+                and isinstance(detail, dict) and not matched
+                and _official_swipe_runout(events[chain_start:], event, code, route, active)):
+            continue
         if (msg == 20003 and startup is not None and not startup_completed
                 and key[0] == startup[0] and type(key[1]) is int
                 and key[1] in startup_process_ids and _startup_runout(value)):
