@@ -8,7 +8,7 @@ ZOOTd 是由 MAA 和 Waydroid 驱动的罗德岛自主运营守护进程，面�
 
 ## Quick Start
 
-前提：Linux + systemd，已完成 Waydroid 初始化，并安装、登录国服官服客户端；已具备项目 Codex SDK（只读诊断）与本地 `agy` CLI（自动恢复与规则维护）可用的登录态。当前 systemd 单元与 adapter 路径按 `~/Projects/zootd` 配置，使用其他目录需先调整这些路径。首次部署细节见[运维手册](docs/operations.md)。
+前提：Linux + systemd，已完成 Waydroid 初始化，并安装、登录国服官服客户端；已具备项目 Codex SDK 可用的登录态。当前 systemd 单元与 adapter 路径按 `~/Projects/zootd` 配置，使用其他目录需先调整这些路径。首次部署细节见[运维手册](docs/operations.md)。
 
 在项目根目录执行：
 
