@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 import argparse
 import contextlib
 import io
@@ -16,12 +17,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from maa_planner.agy_cli import AgyCLIRequest, DEFAULT_AGY_MODEL
-from maa_planner.agy_recovery import (
-    AgyRecoveryError,
+from maa_planner.codex_recovery import (
+    CodexRecoveryError,
     DEFAULT_TIMEOUT_SECONDS,
     MAX_TIMEOUT_SECONDS,
-    run_agy_recovery,
+    run_codex_recovery,
 )
 from maa_planner.codex_sdk import CodexSDKRequest, run_sdk_request
 from maa_planner.config import load_config
@@ -213,7 +213,7 @@ class RecoveryTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def test_agy_recovery_is_unsandboxed_and_keeps_session_access(self) -> None:
+    def test_codex_recovery_is_unsandboxed_and_keeps_session_access(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             failed_run_id = "20260828T000000.000000Z-12345678"
             scope = (ROOT / "docs/llm-recovery-scope.md").read_bytes()
@@ -231,18 +231,18 @@ class RecoveryTests(unittest.TestCase):
                 "agent_session": {
                     "ephemeral": False,
                     "thread_state_path": (
-                        f"var/state/recovery/{failed_run_id}/agy-conversation.json"
+                        f"var/state/recovery/{failed_run_id}/codex-thread.json"
                     ),
                 },
                 "scope": {
                     "path": "docs/llm-recovery-scope.md",
                     "sha256": sha256_bytes(scope),
-                    "version": 18,
+                    "version": 19,
                 },
             }
             seen: dict[str, object] = {}
 
-            def agy_runner(request: AgyCLIRequest) -> str:
+            def sdk_runner(request: CodexSDKRequest) -> str:
                 seen["request"] = request
                 schema = request.output_schema
                 self.assertIn("recovered", schema["properties"]["status"]["enum"])
@@ -269,36 +269,43 @@ class RecoveryTests(unittest.TestCase):
                 return json.dumps(output)
 
             output = json.loads(
-                run_agy_recovery(
+                run_codex_recovery(
                     json.dumps(evidence).encode(),
                     environ={
                         "HOME": directory,
                         "PATH": directory,
                         "DISPLAY": ":0",
                         "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1/bus",
-                        "OPENAI_API_KEY": "must-not-leak-to-agy",
-                        "ZOOTD_BARK_URL": "https://example.invalid/secret",
+                        "OPENAI_API_KEY": "needed-by-codex-sdk",
                         "MAA_SECRET": "must-not-leak",
-                        "MAA_AGY_RECOVERY_TIMEOUT_SECONDS": "120",
+                        "MAA_CODEX_RECOVERY_TIMEOUT_SECONDS": "120",
                     },
-                    agy_runner=agy_runner,
+                    sdk_runner=sdk_runner,
                 )
             )
             request = seen["request"]
-            self.assertIsInstance(request, AgyCLIRequest)
-            assert isinstance(request, AgyCLIRequest)
-            self.assertEqual(request.model, DEFAULT_AGY_MODEL)
-            self.assertEqual(request.model, "gemini-4-neon-xhigh")
-            self.assertIsNone(request.resume_conversation_id)
+            self.assertIsInstance(request, CodexSDKRequest)
+            assert isinstance(request, CodexSDKRequest)
+            self.assertFalse(request.ephemeral)
+            self.assertIsNone(request.resume_thread_id)
             self.assertEqual(
-                request.conversation_id_path,
-                ROOT / f"var/state/recovery/{failed_run_id}/agy-conversation.json",
+                request.thread_id_path,
+                ROOT / f"var/state/recovery/{failed_run_id}/codex-thread.json",
             )
+            self.assertEqual(request.approval_mode, "deny-all")
             self.assertEqual(request.sandbox, "full-access")
-            self.assertTrue(request.settings["allowNonWorkspaceAccess"])
-            self.assertFalse(request.settings["enableTerminalSandbox"])
-            self.assertEqual(request.settings["toolPermission"], "always-proceed")
-            self.assertIn("mcp(*)", request.settings["permissions"]["deny"])
+            disabled = {
+                value.removeprefix("features.").removesuffix("=false")
+                for value in request.config_overrides
+                if value.startswith("features.") and value.endswith("=false")
+            }
+            self.assertNotIn("shell_tool", disabled)
+            self.assertNotIn("unified_exec", disabled)
+            self.assertNotIn("view_image", disabled)
+            self.assertIn(
+                'shell_environment_policy.inherit="all"',
+                request.config_overrides,
+            )
             child_env = request.environment
             self.assertIsInstance(child_env, dict)
             assert isinstance(child_env, dict)
@@ -307,7 +314,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(child_env["MAA_RECOVERY_ATTEMPT_ID"], "a" * 32)
             self.assertEqual(child_env["MAA_RECOVERY_SLOT"], "manual")
             self.assertEqual(
-                request.conversation_state_context,
+                request.thread_state_context,
                 {
                     "failed_run_id": failed_run_id,
                     "attempt_id": "a" * 32,
@@ -316,8 +323,7 @@ class RecoveryTests(unittest.TestCase):
                 },
             )
             self.assertEqual(child_env["DISPLAY"], ":0")
-            self.assertNotIn("OPENAI_API_KEY", child_env)
-            self.assertNotIn("ZOOTD_BARK_URL", child_env)
+            self.assertIn("OPENAI_API_KEY", child_env)
             self.assertNotIn("MAA_SECRET", child_env)
             prompt = request.prompt
             self.assertIsInstance(prompt, str)
@@ -335,94 +341,12 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(output["scope_blocker"], "manual-login")
 
             evidence["scope"]["sha256"] = "0" * 64
-            with self.assertRaisesRegex(AgyRecoveryError, "scope identity"):
-                run_agy_recovery(
+            with self.assertRaisesRegex(CodexRecoveryError, "scope identity"):
+                run_codex_recovery(
                     json.dumps(evidence).encode(),
                     environ={"HOME": directory},
-                    agy_runner=agy_runner,
+                    sdk_runner=sdk_runner,
                 )
-
-    def test_agy_recovery_resumes_bound_conversation_and_rejects_mismatched_context(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "docs").mkdir()
-            scope = (ROOT / "docs/llm-recovery-scope.md").read_bytes()
-            (root / "docs/llm-recovery-scope.md").write_bytes(scope)
-            failed_run_id = "20260828T000000.000000Z-12345678"
-            base_head = "2" * 40
-            attempt_id = "b" * 32
-            state_path = root / f"var/state/recovery/{failed_run_id}/agy-conversation.json"
-            state_path.parent.mkdir(parents=True)
-            state_path.write_text(
-                json.dumps(
-                    {
-                        "schema_version": 2,
-                        "conversation_id": "conv-resumable-99",
-                        "context": {
-                            "failed_run_id": failed_run_id,
-                            "attempt_id": attempt_id,
-                            "base_head": base_head,
-                            "scope_sha256": sha256_bytes(scope),
-                        },
-                    }
-                ),
-                encoding="utf-8",
-            )
-            evidence = {
-                "schema_version": 2,
-                "kind": "operational-recovery",
-                "failed_run_id": failed_run_id,
-                "recovery_attempt": {"attempt_id": attempt_id, "slot": "morning"},
-                "screenshot_paths": [],
-                "controller_repository": {"head": base_head},
-                "agent_session": {
-                    "ephemeral": False,
-                    "thread_state_path": f"var/state/recovery/{failed_run_id}/agy-conversation.json",
-                },
-                "scope": {
-                    "path": "docs/llm-recovery-scope.md",
-                    "sha256": sha256_bytes(scope),
-                    "version": 18,
-                },
-            }
-            seen: dict[str, AgyCLIRequest] = {}
-
-            def agy_runner(request: AgyCLIRequest) -> str:
-                seen["request"] = request
-                return json.dumps(
-                    {
-                        "schema_version": 2,
-                        "failed_run_id": failed_run_id,
-                        "status": "scope-blocked",
-                        "classification": "scope",
-                        "summary": "Resumed conversation.",
-                        "actions_taken": ["Resumed."],
-                        "verification": {
-                            "command": "./bin/zootd run --morning-slot",
-                            "exit_status": None,
-                            "successful_run_id": None,
-                            "audit_path": None,
-                        },
-                        "code_repair": self._no_code_repair(base_head),
-                        "scope_blocker": "manual-login",
-                    }
-                )
-
-            with patch("maa_planner.agy_recovery._project_root", return_value=root):
-                run_agy_recovery(
-                    json.dumps(evidence).encode(),
-                    environ={"HOME": directory},
-                    agy_runner=agy_runner,
-                )
-                self.assertEqual(seen["request"].resume_conversation_id, "conv-resumable-99")
-
-                evidence["recovery_attempt"]["attempt_id"] = "c" * 32
-                with self.assertRaisesRegex(AgyRecoveryError, "conversation binding"):
-                    run_agy_recovery(
-                        json.dumps(evidence).encode(),
-                        environ={"HOME": directory},
-                        agy_runner=agy_runner,
-                    )
 
     def _dirty_startup(self, repo: Path) -> str:
         stdout = io.StringIO()
@@ -478,7 +402,7 @@ class RecoveryTests(unittest.TestCase):
                 evidence = json.loads(kwargs["input"])
                 seen.update(evidence)
                 self.assertEqual(evidence["retry_argv"], ["./bin/zootd", "run", "--evening-slot"])
-                self.assertEqual(evidence["scope"]["version"], 18)
+                self.assertEqual(evidence["scope"]["version"], 19)
                 backup = evidence["controller_repository"]["worktree_backup"]
                 archive = repo / backup["files"]["untracked.tar"]["path"]
                 with tarfile.open(archive) as stream:
@@ -503,7 +427,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual((repo / "var/preserved-install-arch.sh").read_bytes(), original)
             events = load_run_events(repo, failed)
             self.assertEqual(events[-3]["payload"]["status"], "failed")
-            self.assertEqual(events[-2]["payload"]["scope"]["version"], 18)
+            self.assertEqual(events[-2]["payload"]["scope"]["version"], 19)
             self.assertTrue(events[-2]["payload"]["controller_repository"]["worktree_backup"])
             self.assertEqual(seen["recovery_attempt"]["slot"], "evening")
 
@@ -990,7 +914,7 @@ class RecoveryTests(unittest.TestCase):
             def adapter_runner(argv, **kwargs):
                 evidence = json.loads(kwargs["input"])
                 attempts.append(evidence)
-                timeouts.append(int(kwargs["env"]["MAA_AGY_RECOVERY_TIMEOUT_SECONDS"]))
+                timeouts.append(int(kwargs["env"]["MAA_CODEX_RECOVERY_TIMEOUT_SECONDS"]))
                 verification = {
                     "command": evidence["retry_command"],
                     "exit_status": 1,
@@ -1309,7 +1233,8 @@ class RecoveryTests(unittest.TestCase):
         class FakeThread:
             id = "thread-resumed"
 
-            async def run(self, _turn_input: object, **_: object) -> object:
+            async def run(self, _turn_input: object, **kwargs: object) -> object:
+                calls["effort"] = kwargs["effort"]
                 return types.SimpleNamespace(final_response="{}")
 
         class FakeAsyncCodex:
@@ -1322,12 +1247,14 @@ class RecoveryTests(unittest.TestCase):
             async def __aexit__(self, *_args: object) -> None:
                 return None
 
-            async def thread_resume(self, thread_id: str, **_: object) -> FakeThread:
+            async def thread_resume(self, thread_id: str, **kwargs: object) -> FakeThread:
+                calls["resume_model"] = kwargs["model"]
                 calls["resumed"] = thread_id
                 return FakeThread()
 
-            async def thread_start(self, **_: object) -> FakeThread:
-                raise AssertionError("thread_start must not be called")
+            async def thread_start(self, **kwargs: object) -> FakeThread:
+                calls["start_model"] = kwargs["model"]
+                return FakeThread()
 
         fake_sdk = types.SimpleNamespace(
             ApprovalMode=types.SimpleNamespace(deny_all="deny-all"),
@@ -1356,7 +1283,6 @@ class RecoveryTests(unittest.TestCase):
                 cwd=workspace,
                 sandbox="full-access",
                 images=(),
-                model=None,
                 timeout_seconds=10,
                 environment={"HOME": directory},
                 config_overrides=(),
@@ -1365,8 +1291,14 @@ class RecoveryTests(unittest.TestCase):
                 thread_id_path=state_path,
                 thread_state_context=context,
             )
-            with patch.dict(sys.modules, {"openai_codex": fake_sdk}):
+            fake_types = types.SimpleNamespace(ReasoningEffort=types.SimpleNamespace(medium="medium"))
+            with patch.dict(sys.modules, {"openai_codex": fake_sdk, "openai_codex.types": fake_types}):
+                self.assertEqual(run_sdk_request(replace(request, resume_thread_id=None)), "{}")
+                self.assertEqual(calls.pop("effort"), "medium")
+                self.assertEqual(calls["start_model"], "gpt-6.3-astra")
                 self.assertEqual(run_sdk_request(request), "{}")
+                self.assertEqual(calls["effort"], "medium")
+                self.assertEqual(calls["resume_model"], "gpt-6.3-astra")
             self.assertEqual(calls["resumed"], "thread-original")
             saved = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["schema_version"], 2)

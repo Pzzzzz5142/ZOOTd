@@ -130,7 +130,6 @@ def run_codex_advisor(
             _model_input(evidence),
             _output_schema(allowed_stages),
             timeout_variable="MAA_CODEX_ADVISOR_TIMEOUT_SECONDS",
-            model_variable="MAA_CODEX_ADVISOR_MODEL",
             default_timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
             workspace_prefix="zootd-codex-advisor-",
             environ=environ,

@@ -4,7 +4,6 @@ import asyncio
 import importlib.metadata
 import json
 import os
-import re
 import sys
 import tempfile
 import threading
@@ -22,7 +21,7 @@ class CodexSDKError(RuntimeError):
 
 MAX_PROMPT_BYTES = 512 * 1024
 MAX_OUTPUT_BYTES = 128 * 1024
-_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+AGENT_MODEL = "gpt-6.3-astra"
 _ENVIRONMENT_LOCK = threading.Lock()
 
 # Preserve only what the Codex SDK runtime needs for authentication and HTTPS.
@@ -89,7 +88,6 @@ class CodexSDKRequest:
     cwd: Path
     sandbox: SandboxName
     images: tuple[Path, ...]
-    model: str | None
     timeout_seconds: int
     environment: dict[str, str]
     config_overrides: tuple[str, ...]
@@ -118,13 +116,6 @@ def _timeout_seconds(
     if not 1 <= value <= 300:
         raise CodexSDKError(f"{variable} must be between 1 and 300")
     return value
-
-
-def _model(environ: Mapping[str, str], *, variable: str) -> str | None:
-    model = environ.get(variable) or None
-    if model is not None and not _MODEL_RE.fullmatch(model):
-        raise CodexSDKError(f"{variable} is invalid")
-    return model
 
 
 def diagnostic_environment(environ: Mapping[str, str]) -> dict[str, str]:
@@ -156,6 +147,7 @@ def _isolated_environment(environment: Mapping[str, str]) -> Iterator[None]:
 
 async def _invoke_sdk(request: CodexSDKRequest) -> str:
     try:
+        from openai_codex.types import ReasoningEffort
         from openai_codex import (
             ApprovalMode,
             AsyncCodex,
@@ -192,7 +184,7 @@ async def _invoke_sdk(request: CodexSDKRequest) -> str:
                 request.resume_thread_id,
                 approval_mode=approval_modes[request.approval_mode],
                 cwd=str(request.cwd),
-                model=request.model,
+                model=AGENT_MODEL,
                 sandbox=sandboxes[request.sandbox],
             )
         else:
@@ -200,7 +192,7 @@ async def _invoke_sdk(request: CodexSDKRequest) -> str:
                 approval_mode=approval_modes[request.approval_mode],
                 cwd=str(request.cwd),
                 ephemeral=request.ephemeral,
-                model=request.model,
+                model=AGENT_MODEL,
                 sandbox=sandboxes[request.sandbox],
             )
         if request.thread_id_path is not None:
@@ -227,6 +219,7 @@ async def _invoke_sdk(request: CodexSDKRequest) -> str:
         result = await thread.run(
             turn_input,
             output_schema=dict(request.output_schema),
+            effort=ReasoningEffort.medium,
         )
     if result.final_response is None:
         raise CodexSDKError("Codex SDK returned no final response")
@@ -293,7 +286,6 @@ def run_structured_codex(
     output_schema: Mapping[str, Any],
     *,
     timeout_variable: str,
-    model_variable: str,
     default_timeout_seconds: int,
     workspace_prefix: str,
     environ: Mapping[str, str] | None = None,
@@ -311,7 +303,6 @@ def run_structured_codex(
     timeout = _timeout_seconds(
         source_env, variable=timeout_variable, default=default_timeout_seconds
     )
-    model = _model(source_env, variable=model_variable)
     config_overrides = feature_overrides(READ_ONLY_DISABLED_FEATURES) + (
         "mcp_servers={}",
         "skills.config=[]",
@@ -329,7 +320,6 @@ def run_structured_codex(
                 cwd=workspace,
                 sandbox="read-only",
                 images=(),
-                model=model,
                 timeout_seconds=timeout,
                 environment=environment,
                 config_overrides=config_overrides,

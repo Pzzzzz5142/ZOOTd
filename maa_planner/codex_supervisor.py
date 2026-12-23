@@ -137,7 +137,6 @@ def run_codex_supervisor(
             _model_input(evidence),
             _output_schema(run_id, expected_phases),
             timeout_variable="MAA_CODEX_SUPERVISOR_TIMEOUT_SECONDS",
-            model_variable="MAA_CODEX_SUPERVISOR_MODEL",
             default_timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
             workspace_prefix="zootd-codex-supervisor-",
             environ=environ,
